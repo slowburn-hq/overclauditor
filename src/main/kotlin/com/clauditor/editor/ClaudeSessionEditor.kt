@@ -66,6 +66,10 @@ class ClaudeSessionEditor(
      * Maintained from the EDT by a HierarchyListener and read from the poll threads.
      */
     @Volatile private var tabShowing = false
+    /** The toolbar row holding the config buttons, the config they show, and those buttons (syncConfigButtons). */
+    private var configRow: JPanel? = null
+    private var configShown: com.clauditor.services.OverclauditorConfig.Config? = null
+    private var configComponents: List<java.awt.Component> = emptyList()
     /** Child of rootDisposable; covers everything created per PTY session so refresh() can dispose it without tearing down the editor. */
     private var sessionDisposable: Disposable = Disposer.newDisposable(rootDisposable, "claude-session")
     private var currentContent: JComponent? = null
@@ -578,24 +582,6 @@ class ClaudeSessionEditor(
         }
 
         val rightPanel = fixedRow()
-        // Buttons from ~/.overclauditor/config.json: text ones here, icon ones after Messages.
-        val configButtons = com.clauditor.services.OverclauditorConfig.get().buttons
-        val slashButtons = configButtons.filter { it.icon == null }.map { b ->
-            javax.swing.JButton(b.label).apply {
-                isFocusable = false
-                toolTipText = b.tooltip
-                addActionListener { runButton(b) }
-            }
-        }
-        // All the same width, sized to the longest label rather than the theme's 72px minimum.
-        val slashWidth = (slashButtons.maxOfOrNull { it.getFontMetrics(it.font).stringWidth(it.text) } ?: 0) + JBUI.scale(20)
-        slashButtons.forEach {
-            it.margin = JBUI.insets(0, 4)
-            val size = java.awt.Dimension(slashWidth, it.preferredSize.height)
-            it.preferredSize = size
-            it.minimumSize = size
-            rightPanel.add(it)
-        }
         rightPanel.add(squareIcon(forkButton))
         rightPanel.add(squareIcon(reconnectButton!!))
         rightPanel.add(squareIcon(deleteButton))
@@ -611,14 +597,10 @@ class ClaudeSessionEditor(
             }
         }
         rightPanel.add(squareIcon(historyToggle))
-        for (b in configButtons.filter { it.icon != null }) {
-            rightPanel.add(squareIcon(javax.swing.JButton(b.icon)).apply {
-                isFocusable = false
-                toolTipText = b.tooltip
-                addActionListener { runButton(b) }
-            })
-        }
-
+        configRow = rightPanel
+        configShown = null
+        configComponents = emptyList()
+        syncConfigButtons()
         // Packed left: controls, summary, buttons, then any spare room. The summary is the only
         // part that shrinks (wrapping smaller), so the buttons sit right after it, not across a gap.
         val toolbar = JPanel().apply {
@@ -1337,6 +1319,43 @@ class ClaudeSessionEditor(
         combo.parent?.let { it.revalidate(); it.repaint() }
     }
 
+    // The buttons from ~/.overclauditor/config.json: text ones before fork, icon ones after
+    // Messages. Re-read while the tab shows, so a config edit reaches tabs already open.
+    private fun syncConfigButtons() {
+        val row = configRow ?: return
+        val cfg = com.clauditor.services.OverclauditorConfig.get()
+        if (cfg === configShown) return
+        configShown = cfg
+        configComponents.forEach(row::remove)
+        val slashButtons = cfg.buttons.filter { it.icon == null }.map { b ->
+            javax.swing.JButton(b.label).apply {
+                isFocusable = false
+                toolTipText = b.tooltip
+                addActionListener { runButton(b) }
+            }
+        }
+        // All the same width, sized to the longest label rather than the theme's 72px minimum.
+        val slashWidth = (slashButtons.maxOfOrNull { it.getFontMetrics(it.font).stringWidth(it.text) } ?: 0) + JBUI.scale(20)
+        slashButtons.forEachIndexed { i, it ->
+            it.margin = JBUI.insets(0, 4)
+            val size = java.awt.Dimension(slashWidth, it.preferredSize.height)
+            it.preferredSize = size
+            it.minimumSize = size
+            row.add(it, i)
+        }
+        val iconButtons = cfg.buttons.filter { it.icon != null }.map { b ->
+            squareIcon(javax.swing.JButton(b.icon)).apply {
+                isFocusable = false
+                toolTipText = b.tooltip
+                addActionListener { runButton(b) }
+            }
+        }
+        iconButtons.forEach { row.add(it) }
+        configComponents = slashButtons + iconButtons
+        row.revalidate()
+        row.repaint()
+    }
+
     private fun runButton(b: com.clauditor.services.OverclauditorConfig.Button) {
         if (b.builtin != com.clauditor.services.OverclauditorConfig.COPY_LAST_CODE_BLOCK) { sendCommand(b.send); return }
         val path = transcriptPath() ?: return
@@ -1708,7 +1727,7 @@ class ClaudeSessionEditor(
         val timer = javax.swing.Timer(1000) {
             if (!tabShowing) return@Timer
             paintCacheBar()
-            if (ticks++ % 3 == 0) refreshSummary()
+            if (ticks++ % 3 == 0) { refreshSummary(); syncConfigButtons() }
         }
         timer.initialDelay = 0
         timer.start()

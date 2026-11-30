@@ -31,8 +31,8 @@ An agent can do every step except the IDE clicks; ask the user for those.
 ## 3. Configure: `~/.overclauditor/config.json`
 
 Optional. Without it you get: `plan` `merge` `push` `pull` buttons (the last three are the bundled
-`/overclauditor:*` commands) and a copy button, the built-in summary, and the user's status line shown as usual. Read live; edits apply to tabs opened afterwards (buttons, status line) or
-within seconds (summary).
+`/overclauditor:*` commands) and a copy button, the built-in summary, and the user's status line shown as usual. Read live; edits apply to tabs opened afterwards (status line) or
+within seconds (buttons, on the tab in view; summary).
 
 ```json
 {
