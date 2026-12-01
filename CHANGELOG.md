@@ -66,6 +66,9 @@ Clauditor 0.7.30 (https://github.com/bdkent/clauditor).
 - The Commit button is gone; caches moved to the IDE system folder and are removed on uninstall.
 
 ### Fixed
+- Messages sidebar: "Only mine" (on by default) replaces "Hide <…> messages" and lists only
+  what you typed. Bench feedback, other sessions' messages, task notifications and skill
+  bodies used to show (only tag-led records were hidden); it reads Claude Code's `origin` mark.
 - Messages sidebar: a session that moved into a worktree mid-way (EnterWorktree) lists its
   messages again. Its transcript stays under the project it started in; the panel only looked
   under the worktree's.

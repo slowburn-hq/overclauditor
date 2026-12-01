@@ -25,7 +25,9 @@ import javax.swing.*
 
 data class MessageEntry(
     val text: String,
-    val searchKey: String
+    val searchKey: String,
+    /** Typed by the user, not sent by a plugin (the bench), a peer session, a task or the harness. */
+    val mine: Boolean = true
 )
 
 /**
@@ -52,9 +54,9 @@ class MessageHistoryPanel(
     private val tail = com.clauditor.util.JsonlTailReader()
     private var lastPath: java.nio.file.Path? = null
     @Volatile private var visible = false
-    /** Hide the harness's own records (`<task-notification>`, `<command-name>`…): on by default. */
-    private val hideTagged = JCheckBox("Hide <…> messages", true).apply {
-        toolTipText = "Hide messages that start with a tag, like <task-notification> or <command-name>"
+    /** Show only what the user typed (no bench, peer-session, task or harness messages): on by default. */
+    private val onlyMine = JCheckBox("Only mine", true).apply {
+        toolTipText = "Hide messages from plugins, other sessions, background tasks and Claude Code itself"
         isOpaque = false
     }
 
@@ -79,9 +81,9 @@ class MessageHistoryPanel(
             val label = JLabel("Messages")
             label.font = label.font.deriveFont(java.awt.Font.BOLD)
             add(label, BorderLayout.WEST)
-            add(hideTagged, BorderLayout.SOUTH)
+            add(onlyMine, BorderLayout.SOUTH)
         }
-        hideTagged.addActionListener { showEntries(synchronized(this) { entries.toList() }) }
+        onlyMine.addActionListener { showEntries(synchronized(this) { entries.toList() }) }
 
         add(header, BorderLayout.NORTH)
         add(ScrollPaneFactory.createScrollPane(list), BorderLayout.CENTER)
@@ -159,41 +161,15 @@ class MessageHistoryPanel(
         ApplicationManager.getApplication().invokeLater { showEntries(snapshot) }
     }
 
-    /** Fill the list from [all], newest first, leaving out tagged messages while the box is
-     *  ticked. EDT only. */
+    /** Fill the list from [all], newest first, leaving out what the user did not type while
+     *  the box is ticked. EDT only. */
     private fun showEntries(all: List<MessageEntry>) {
         listModel.clear()
-        all.asReversed().filter { !hideTagged.isSelected || !isTagged(it.text) }.forEach { listModel.addElement(it) }
+        all.asReversed().filter { !onlyMine.isSelected || it.mine }.forEach { listModel.addElement(it) }
     }
 
     /** A user message from one transcript line, or null for any other record type. */
-    private fun parseUserMessage(line: String): MessageEntry? {
-        if (line.isBlank()) return null
-        return try {
-            val obj = gson.fromJson(line, JsonObject::class.java)
-            if (obj.get("type")?.asString != "user") return null
-            val text = extractText(obj) ?: return null
-            // Use the first line as the search key for terminal buffer matching
-            val firstLine = text.lineSequence().first().trim()
-            if (firstLine.isEmpty()) null else MessageEntry(text, firstLine)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun extractText(obj: JsonObject): String? {
-        val message = obj.getAsJsonObject("message") ?: return null
-        val content = message.get("content") ?: return null
-        return when {
-            content.isJsonPrimitive -> content.asString
-            content.isJsonArray -> {
-                content.asJsonArray
-                    .firstOrNull { it.isJsonObject && it.asJsonObject.get("type")?.asString == "text" }
-                    ?.asJsonObject?.get("text")?.asString
-            }
-            else -> null
-        }
-    }
+    private fun parseUserMessage(line: String): MessageEntry? = parseUserRecord(gson, line)
 
     private fun scrollToMessage(listIndex: Int) {
         val entry = listModel.getElementAt(listIndex)
@@ -290,8 +266,57 @@ class MessageHistoryPanel(
     override fun dispose() {}
 
     companion object {
+        private val sharedGson = Gson()
+
         /** A message that starts with `<`: a harness record, not something the user typed. */
         fun isTagged(text: String): Boolean = text.trimStart().startsWith("<")
+
+        /**
+         * Whether a user record is something the user typed. Claude Code marks each one with
+         * `origin.kind`: `human` for the prompt box; `plugin` (the bench inbox), `peer` (another
+         * session's message), `task-notification`, `auto-continuation` otherwise. Records with no
+         * origin are the harness's own (slash-command echoes, interrupts, skill bodies) or come
+         * from a CLI too old to write one; those count as typed only when they are plain text.
+         */
+        fun isMine(obj: JsonObject, text: String): Boolean {
+            val kind = obj.getAsJsonObject("origin")?.get("kind")?.asString
+            if (kind != null) return kind == "human"
+            if (obj.get("isMeta")?.asBoolean == true) return false
+            if (obj.get("isCompactSummary")?.asBoolean == true) return false
+            val t = text.trimStart()
+            return !isTagged(t) && !t.startsWith("[Request interrupted")
+        }
+
+        /** A user message from one transcript line, or null for any other record type. */
+        fun parseUserRecord(line: String): MessageEntry? = parseUserRecord(sharedGson, line)
+
+        private fun parseUserRecord(gson: Gson, line: String): MessageEntry? {
+            if (line.isBlank()) return null
+            return try {
+                val obj = gson.fromJson(line, JsonObject::class.java)
+                if (obj.get("type")?.asString != "user") return null
+                val text = extractText(obj) ?: return null
+                // Use the first line as the search key for terminal buffer matching
+                val firstLine = text.lineSequence().first().trim()
+                if (firstLine.isEmpty()) null else MessageEntry(text, firstLine, isMine(obj, text))
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        private fun extractText(obj: JsonObject): String? {
+            val message = obj.getAsJsonObject("message") ?: return null
+            val content = message.get("content") ?: return null
+            return when {
+                content.isJsonPrimitive -> content.asString
+                content.isJsonArray -> {
+                    content.asJsonArray
+                        .firstOrNull { it.isJsonObject && it.asJsonObject.get("type")?.asString == "text" }
+                        ?.asJsonObject?.get("text")?.asString
+                }
+                else -> null
+            }
+        }
     }
 
     private class MessageEntryRenderer : ColoredListCellRenderer<MessageEntry>() {
