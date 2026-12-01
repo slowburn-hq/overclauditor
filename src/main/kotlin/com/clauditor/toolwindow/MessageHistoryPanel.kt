@@ -55,7 +55,7 @@ class MessageHistoryPanel(
     private var lastPath: java.nio.file.Path? = null
     @Volatile private var visible = false
     /** Show only what the user typed (no bench, peer-session, task or harness messages): on by default. */
-    private val onlyMine = JCheckBox("Only mine", true).apply {
+    private val onlyMine = JCheckBox("Typed", true).apply {
         toolTipText = "Hide messages from plugins, other sessions, background tasks and Claude Code itself"
         isOpaque = false
     }

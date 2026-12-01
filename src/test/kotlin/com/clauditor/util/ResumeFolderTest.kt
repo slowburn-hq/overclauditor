@@ -53,7 +53,9 @@ class ResumeFolderTest {
         val root = Files.createTempDirectory("repo")
         Files.createDirectories(root.resolve(".claude/worktrees/hud"))
         val f = Files.createTempFile("transcript", ".jsonl")
-        Files.writeString(f, """{"type":"user","cwd":"$root/.claude/worktrees/hud/sub"}""")
+        // JSON-escaped like a real transcript: a Windows temp path carries backslashes.
+        val cwd = "$root/.claude/worktrees/hud/sub".replace("\\", "\\\\")
+        Files.writeString(f, """{"type":"user","cwd":"$cwd"}""")
         assertEquals("hud", ResumeFolder.lastWorktree(f, root.toString()))
         Files.delete(f)
     }
