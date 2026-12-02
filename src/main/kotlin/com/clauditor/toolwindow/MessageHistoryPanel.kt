@@ -23,6 +23,21 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.*
 
+/** One Q&A entry as drawn: a snapshot of its [QaPair], plus where to find it in the terminal. */
+data class QaView(
+    val question: String,
+    val bench: Boolean,
+    val unlinked: Boolean,
+    val sections: List<QaSection>,
+    /** First line of the question, as searched for in the terminal buffer. */
+    val searchKey: String,
+    /** Which match of [searchKey] in the terminal, oldest first. */
+    val occurrence: Int
+) {
+    constructor(p: QaPair, searchKey: String, occurrence: Int) :
+        this(p.question, p.bench, p.unlinked, p.sections(), searchKey, occurrence)
+}
+
 data class MessageEntry(
     val text: String,
     val searchKey: String,
@@ -73,6 +88,19 @@ class MessageHistoryPanel(
         border = JBUI.Borders.empty(6, 8)
     }
     private val qaScroll = ScrollPaneFactory.createScrollPane(qaPane)
+    /** Narrows Q&A to questions or answers holding this text. */
+    private val qaFilter = com.intellij.ui.SearchTextField(false).apply {
+        textEditor.emptyText.text = "Filter"
+    }
+    /** Shows only mid-turn questions no reply could be linked to. */
+    private val qaUnlinked = JCheckBox("Unlinked").apply {
+        toolTipText = "Only questions sent mid-turn that no reply could be matched to"
+        isOpaque = false
+    }
+    /** The last pairs read, so the filter redraws without a transcript read. */
+    private var qaShown: List<QaView> = emptyList()
+    /** Where each drawn question sits in [qaPane], for click-to-scroll. */
+    private var qaRanges: List<Pair<IntRange, QaView>> = emptyList()
 
     init {
         border = JBUI.Borders.empty()
@@ -108,7 +136,34 @@ class MessageHistoryPanel(
         qaMode.addActionListener { setQaMode(true) }
 
         center.add(ScrollPaneFactory.createScrollPane(list), "messages")
-        center.add(qaScroll, "qa")
+        val qaTop = JPanel(BorderLayout()).apply {
+            border = JBUI.Borders.empty(2, 8)
+            add(qaFilter, BorderLayout.CENTER)
+            add(qaUnlinked, BorderLayout.EAST)
+        }
+        center.add(JPanel(BorderLayout()).apply {
+            add(qaTop, BorderLayout.NORTH)
+            add(qaScroll, BorderLayout.CENTER)
+        }, "qa")
+        qaFilter.addDocumentListener(object : com.intellij.ui.DocumentAdapter() {
+            override fun textChanged(e: javax.swing.event.DocumentEvent) = showQa(qaShown)
+        })
+        qaUnlinked.addActionListener { showQa(qaShown) }
+        // A click on a question scrolls the terminal to where it was asked.
+        qaPane.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                val pos = qaPane.viewToModel2D(e.point)
+                val hit = qaRanges.firstOrNull { pos in it.first } ?: return
+                scrollToKey(hit.second.searchKey, hit.second.occurrence)
+            }
+        })
+        qaPane.addMouseMotionListener(object : java.awt.event.MouseMotionAdapter() {
+            override fun mouseMoved(e: MouseEvent) {
+                val pos = qaPane.viewToModel2D(e.point)
+                qaPane.cursor = java.awt.Cursor.getPredefinedCursor(
+                    if (qaRanges.any { pos in it.first }) java.awt.Cursor.HAND_CURSOR else java.awt.Cursor.TEXT_CURSOR)
+            }
+        })
         add(header, BorderLayout.NORTH)
         add(center, BorderLayout.CENTER)
 
@@ -190,8 +245,12 @@ class MessageHistoryPanel(
             ApplicationManager.getApplication().invokeLater { showEntries(snapshot) }
         }
         if (qaChanged) {
-            val pairs = qa.pairs.map { (if (it.bench) "Bench: " else "Q: ") + it.question to it.answer }
-            ApplicationManager.getApplication().invokeLater { showQa(pairs) }
+            val seen = HashMap<String, Int>()
+            val views = qa.pairs.map { p ->
+                val key = p.question.lineSequence().first().trim().take(40)
+                QaView(p, key, seen.merge(key, 1, Int::plus)!!)
+            }
+            ApplicationManager.getApplication().invokeLater { qaShown = views; showQa(views) }
         }
     }
 
@@ -204,36 +263,47 @@ class MessageHistoryPanel(
         onWide(on)
     }
 
-    /** Fill the Q&A view, newest question first, its answer under it. Keeps the reader's
-     *  scroll position across the 3s refresh. EDT only. */
-    private fun showQa(pairs: List<Pair<String, String>>) {
+    /** Fill the Q&A view, newest question first, its answer under it, narrowed by the filter
+     *  box and the Unlinked box. Keeps the reader's scroll position across the 3s refresh. EDT only. */
+    private fun showQa(views: List<QaView>) {
         val bar = qaScroll.verticalScrollBar
         val keep = bar.value
         val doc = javax.swing.text.DefaultStyledDocument()
         val base = list.font
-        val q = javax.swing.text.SimpleAttributeSet().apply {
-            javax.swing.text.StyleConstants.setBold(this, true)
-            javax.swing.text.StyleConstants.setFontFamily(this, base.family)
-            javax.swing.text.StyleConstants.setFontSize(this, base.size)
-            javax.swing.text.StyleConstants.setForeground(this, com.intellij.ui.JBColor.namedColor("Link.activeForeground", com.intellij.ui.JBColor.BLUE))
-            javax.swing.text.StyleConstants.setSpaceAbove(this, JBUI.scale(10).toFloat())
+        fun style(bold: Boolean = false, italic: Boolean = false, color: java.awt.Color, above: Int = 0, below: Int = 0, size: Int = base.size) =
+            javax.swing.text.SimpleAttributeSet().apply {
+                javax.swing.text.StyleConstants.setBold(this, bold)
+                javax.swing.text.StyleConstants.setItalic(this, italic)
+                javax.swing.text.StyleConstants.setFontFamily(this, base.family)
+                javax.swing.text.StyleConstants.setFontSize(this, size)
+                javax.swing.text.StyleConstants.setForeground(this, color)
+                javax.swing.text.StyleConstants.setSpaceAbove(this, JBUI.scale(above).toFloat())
+                javax.swing.text.StyleConstants.setSpaceBelow(this, JBUI.scale(below).toFloat())
+            }
+        val q = style(bold = true, color = com.intellij.ui.JBColor.namedColor("Link.activeForeground", com.intellij.ui.JBColor.BLUE), above = 12)
+        val label = style(italic = true, color = com.intellij.ui.JBColor.GRAY, above = 4, size = base.size - 1)
+        val warn = style(italic = true, color = com.intellij.ui.JBColor.namedColor("Label.errorForeground", com.intellij.ui.JBColor.RED), above = 4, size = base.size - 1)
+        val a = style(color = com.intellij.ui.JBColor.foreground(), below = 2)
+        fun put(text: String, attrs: javax.swing.text.AttributeSet): IntRange {
+            val at = doc.length
+            doc.insertString(at, text + "\n", null)
+            doc.setParagraphAttributes(at, doc.length - at, attrs, false)
+            doc.setCharacterAttributes(at, doc.length - at, attrs, true)
+            return at until doc.length
         }
-        val a = javax.swing.text.SimpleAttributeSet().apply {
-            javax.swing.text.StyleConstants.setFontFamily(this, base.family)
-            javax.swing.text.StyleConstants.setFontSize(this, base.size)
-            javax.swing.text.StyleConstants.setForeground(this, com.intellij.ui.JBColor.foreground())
-            javax.swing.text.StyleConstants.setSpaceBelow(this, JBUI.scale(10).toFloat())
+        val needle = qaFilter.text.trim().lowercase()
+        val ranges = ArrayList<Pair<IntRange, QaView>>()
+        for (v in views.asReversed()) {
+            if (qaUnlinked.isSelected && !v.unlinked) continue
+            if (needle.isNotEmpty() && !v.question.lowercase().contains(needle) && !v.sections.any { it.text.lowercase().contains(needle) }) continue
+            ranges += put((if (v.bench) "Bench: " else "Q: ") + v.question, q) to v
+            if (v.sections.isEmpty()) put("\u2026", a)
+            for (s in v.sections) {
+                if (s.label != null) put(s.label, if (s.label == "no linked answer") warn else label)
+                if (s.text.isNotEmpty()) put(s.text, a)
+            }
         }
-        for ((question, answer) in pairs.asReversed()) {
-            var at = doc.length
-            doc.insertString(at, question + "\n", null)
-            doc.setParagraphAttributes(at, doc.length - at, q, false)
-            doc.setCharacterAttributes(at, doc.length - at, q, true)
-            at = doc.length
-            doc.insertString(at, answer.ifEmpty { "\u2026" } + "\n", null)
-            doc.setParagraphAttributes(at, doc.length - at, a, false)
-            doc.setCharacterAttributes(at, doc.length - at, a, true)
-        }
+        qaRanges = ranges
         qaPane.styledDocument = doc
         SwingUtilities.invokeLater { bar.value = keep }
     }
@@ -257,7 +327,11 @@ class MessageHistoryPanel(
                 targetOccurrence++
             }
         }
+        scrollToKey(searchKey, targetOccurrence)
+    }
 
+    /** Scroll the terminal to the [targetOccurrence]th line holding [searchKey]. */
+    private fun scrollToKey(searchKey: String, targetOccurrence: Int) {
         ApplicationManager.getApplication().executeOnPooledThread {
             try {
                 val textBuffer = widget.terminalTextBuffer

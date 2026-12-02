@@ -98,4 +98,40 @@ This is how Claude Code surfaces a prompt a plugin submits between turns."""
         assertEquals(true, e.mine)
         assertEquals(null, MessageHistoryPanel.parseQueuedRecord(queuedTask("<task-notification>x</task-notification>")))
     }
+
+    @Test
+    fun `a mid-turn question is linked to the later reply that shares its words`() {
+        val c = QaCollector()
+        listOf(human("build the map"), toolUse, queued("is there another way to do flatter paint?"), text("Carrying on."),
+            toolUse, text("Map built."), human("next"), toolUse,
+            text("Flatter paint, another way: quantise the shading."), human("later"),
+            text("flatter paint again")).forEach { c.accept(it) }
+        val q = c.pairs[1]
+        assertEquals(false, q.unlinked)
+        assertEquals(listOf(QaSection("matched", "Flatter paint, another way: quantise the shading."), QaSection("turn reply", "Map built.")), q.sections())
+    }
+
+    @Test
+    fun `no reply sharing enough words leaves it unlinked, and it says so`() {
+        val c = QaCollector()
+        listOf(human("build the map"), toolUse, queued("is smoothing 4 the max amount?"), text("Carrying on."),
+            toolUse, text("Map built.")).forEach { c.accept(it) }
+        val q = c.pairs[1]
+        assertEquals(true, q.unlinked)
+        assertEquals(listOf(QaSection("no linked answer", ""), QaSection("first reply", "Carrying on."), QaSection("turn reply", "Map built.")), q.sections())
+    }
+
+    @Test
+    fun `the search stops after three more turns`() {
+        val c = QaCollector()
+        c.accept(human("go")); c.accept(toolUse); c.accept(queued("flatter paint options?"))
+        repeat(4) { c.accept(human("t$it")); c.accept(text("ok")) }
+        c.accept(text("flatter paint options: two"))
+        assertEquals(true, c.pairs[1].unlinked)
+    }
+
+    @Test
+    fun `keywords drop stop words, short words and plural s`() {
+        assertEquals(setOf("smoothing", "max", "amount", "crease"), QaCollector.keywords("is that the max amount of smoothing? creases"))
+    }
 }

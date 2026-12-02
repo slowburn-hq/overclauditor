@@ -3,17 +3,46 @@ package com.clauditor.toolwindow
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
+/** One labelled part of an answer as the panel draws it; a null [label] is the plain answer. */
+data class QaSection(val label: String?, val text: String)
+
 /**
- * One question and Claude's answer. [reply] is the first thing Claude wrote after a question
- * asked mid-turn (its quick answer before carrying on); [final] is the turn's closing reply.
+ * One question and Claude's answer. A question that starts a turn is answered by the turn's
+ * [final] reply. One asked mid-turn (typed while busy, or a bench Submit while busy) is not
+ * reliably answered by either the [reply] Claude wrote right after it or the turn's [final]
+ * one, so [matched] is the reply that shares the most words with it, if any does.
  */
-data class QaPair(val question: String, val bench: Boolean = false) {
+data class QaPair(val question: String, val bench: Boolean = false, val midTurn: Boolean = false) {
     var reply: String? = null
     var final: String = ""
-    /** Shown under the question: the quick reply (when the final one does not repeat it), then the final one. */
-    val answer: String
-        get() = listOfNotNull(reply?.takeIf { it.isNotBlank() && !final.contains(it) }, final.ifBlank { null })
-            .joinToString("\n\n")
+    var matched: String? = null
+    internal var matchScore = 0.0
+    /** Turns still searched for [matched]: this one and [QaCollector.MATCH_TURNS] after it. */
+    internal var turnsLeft = QaCollector.MATCH_TURNS
+    internal val words: Set<String> = QaCollector.keywords(question)
+
+    /** What the panel shows under the question, in order. */
+    fun sections(): List<QaSection> {
+        if (!midTurn) return if (final.isBlank()) emptyList() else listOf(QaSection(null, final))
+        val out = ArrayList<QaSection>()
+        val m = matched
+        if (m != null) {
+            out += QaSection("matched", m)
+            if (final.isNotBlank() && !final.contains(m)) out += QaSection("turn reply", final)
+        } else {
+            out += QaSection("no linked answer", "")
+            val r = reply?.takeIf { it.isNotBlank() && !final.contains(it) }
+            if (r != null) out += QaSection("first reply", r)
+            if (final.isNotBlank()) out += QaSection("turn reply", final)
+        }
+        return out
+    }
+
+    /** A mid-turn question nothing could be linked to. */
+    val unlinked: Boolean get() = midTurn && matched == null
+
+    /** Every section's text in one string: what the filter box searches. */
+    val answer: String get() = sections().joinToString("\n\n") { it.text }.trim()
 }
 
 /**
@@ -30,6 +59,11 @@ data class QaPair(val question: String, val bench: Boolean = false) {
  * its LAST tool call, not the narration between tool calls). A question asked mid-turn also
  * keeps the first text Claude wrote after it. Another session's message ends the turn's
  * questions; a background task finishing does not (Claude often answers after it).
+ *
+ * A mid-turn question is often answered later, or between tool calls, so it is linked by
+ * words: every assistant text from when it was asked through [MATCH_TURNS] more turns is
+ * scored by the share of the question's distinctive words it contains, and the best one past
+ * [MATCH_MIN] wins. Questions too short to match (`do 1 and 2`) stay unlinked and say so.
  * Not thread-safe; the panel holds its own lock.
  */
 class QaCollector(private val keep: Int = 200) {
@@ -38,10 +72,12 @@ class QaCollector(private val keep: Int = 200) {
     private val open = ArrayList<QaPair>()
     /** Mid-turn questions still waiting for their first reply text. */
     private val awaiting = ArrayList<QaPair>()
+    /** Mid-turn questions still looking for a [QaPair.matched] reply. */
+    private val seeking = ArrayList<QaPair>()
     private val parts = ArrayList<String>()
 
     fun clear() {
-        pairs.clear(); open.clear(); awaiting.clear(); parts.clear()
+        pairs.clear(); open.clear(); awaiting.clear(); seeking.clear(); parts.clear()
     }
 
     /** Feed one transcript record; true when [pairs] changed. */
@@ -70,12 +106,12 @@ class QaCollector(private val keep: Int = 200) {
             "queued_command" -> {
                 if (str(a.getAsJsonObject("origin")?.get("kind")) != "human") return false
                 val text = promptText(a.get("prompt"))?.takeIf { it.isNotBlank() } ?: return false
-                midTurn(QaPair(questionText(text)))
+                midTurn(QaPair(questionText(text), midTurn = true))
             }
             "hook_additional_context" -> {
                 val text = a.get("content")?.takeIf { it.isJsonArray }?.asJsonArray
                     ?.mapNotNull { str(it) }?.firstOrNull { it.contains(BENCH_MARK) } ?: return false
-                midTurn(QaPair(benchQuestion(text), bench = true))
+                midTurn(QaPair(benchQuestion(text), bench = true, midTurn = true))
             }
             else -> false
         }
@@ -83,6 +119,7 @@ class QaCollector(private val keep: Int = 200) {
 
     private fun startTurn(q: QaPair): Boolean {
         open.clear(); awaiting.clear(); parts.clear()
+        seeking.removeAll { --it.turnsLeft < 0 }
         open += q
         add(q)
         return true
@@ -91,6 +128,7 @@ class QaCollector(private val keep: Int = 200) {
     private fun midTurn(q: QaPair): Boolean {
         open += q
         awaiting += q
+        if (q.words.size >= MATCH_WORDS) seeking += q
         add(q)
         return true
     }
@@ -101,7 +139,7 @@ class QaCollector(private val keep: Int = 200) {
     }
 
     private fun acceptAssistant(obj: JsonObject): Boolean {
-        if (open.isEmpty()) return false
+        if (open.isEmpty() && seeking.isEmpty()) return false
         val content = obj.getAsJsonObject("message")?.get("content")
         if (content == null || !content.isJsonArray) return false
         var changed = false
@@ -111,6 +149,7 @@ class QaCollector(private val keep: Int = 200) {
                 "tool_use" -> parts.clear()
                 "text" -> str(b.asJsonObject.get("text"))?.let { t ->
                     parts += t
+                    if (match(t)) changed = true
                     for (q in awaiting) q.reply = t.trim()
                     if (awaiting.isNotEmpty()) changed = true
                     awaiting.clear()
@@ -122,7 +161,48 @@ class QaCollector(private val keep: Int = 200) {
         return changed
     }
 
+    /** Score [text] against every question still seeking; true when one took it. */
+    private fun match(text: String): Boolean {
+        if (seeking.isEmpty()) return false
+        val w = keywords(text)
+        var changed = false
+        for (q in seeking) {
+            val shared = q.words.count { it in w }
+            val score = shared.toDouble() / q.words.size
+            if (shared >= MATCH_WORDS && score >= MATCH_MIN && score > q.matchScore) {
+                q.matchScore = score; q.matched = text.trim(); changed = true
+            }
+        }
+        return changed
+    }
+
     companion object {
+        /** Turns after the one it was asked in that a mid-turn question's answer is looked for. */
+        const val MATCH_TURNS = 3
+        /** Share of the question's distinctive words a reply must hold to be its answer. */
+        const val MATCH_MIN = 0.5
+        /** Distinctive words a question needs to be matched at all. */
+        const val MATCH_WORDS = 2
+        private val WORD = Regex("[a-z0-9]+")
+        private val STOP = setOf(
+            "the", "and", "for", "are", "but", "not", "you", "your", "all", "any", "can", "had", "has", "have",
+            "her", "his", "how", "its", "our", "out", "she", "him", "was", "were", "who", "why", "what", "when",
+            "where", "which", "with", "that", "this", "these", "those", "there", "their", "them", "they", "then",
+            "than", "from", "into", "onto", "about", "would", "could", "should", "will", "just", "also", "like",
+            "make", "made", "more", "most", "some", "such", "only", "very", "much", "many", "each", "other",
+            "does", "did", "doing", "done", "been", "being", "get", "got", "let", "lets", "use", "using", "one",
+            "two", "now", "yes", "yeah", "okay", "think", "know", "want", "need", "see", "look", "looks", "show",
+            "way", "thing", "things", "still", "too", "here", "over", "after", "before", "again", "same",
+            "dont", "isnt", "cant", "wont", "didnt", "doesnt", "thats", "whats", "im", "ive", "ill", "ok"
+        )
+
+        /** Distinctive words: lower case, 3+ letters, no stop words, a plural's s dropped. */
+        fun keywords(text: String): Set<String> =
+            WORD.findAll(text.lowercase().replace("'", "")).map { it.value }
+                .filter { it.length >= 3 && it !in STOP }
+                .map { if (it.length > 4 && it.endsWith("s") && !it.endsWith("ss")) it.dropLast(1) else it }
+                .toSet()
+
         private const val BENCH_MARK = "pressed Submit on the bench"
         private val COMMAND = Regex("<command-name>(.*?)</command-name>")
         private val ARGS = Regex("<command-args>(.*?)</command-args>", RegexOption.DOT_MATCHES_ALL)
