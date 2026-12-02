@@ -178,7 +178,7 @@ class MessageHistoryPanel(
                 onRestart = { entries.clear(); qa.clear(); changed = true; qaChanged = true },
                 onLine = { line ->
                     val obj = parseObject(line) ?: return@consume
-                    parseUserRecord(obj)?.let { entries.add(it); changed = true }
+                    (parseUserRecord(obj) ?: parseQueuedRecord(obj))?.let { entries.add(it); changed = true }
                     if (qa.accept(obj)) qaChanged = true
                 }
             )
@@ -190,7 +190,7 @@ class MessageHistoryPanel(
             ApplicationManager.getApplication().invokeLater { showEntries(snapshot) }
         }
         if (qaChanged) {
-            val pairs = qa.pairs.map { it.copy() }
+            val pairs = qa.pairs.map { (if (it.bench) "Bench: " else "Q: ") + it.question to it.answer }
             ApplicationManager.getApplication().invokeLater { showQa(pairs) }
         }
     }
@@ -206,7 +206,7 @@ class MessageHistoryPanel(
 
     /** Fill the Q&A view, newest question first, its answer under it. Keeps the reader's
      *  scroll position across the 3s refresh. EDT only. */
-    private fun showQa(pairs: List<QaPair>) {
+    private fun showQa(pairs: List<Pair<String, String>>) {
         val bar = qaScroll.verticalScrollBar
         val keep = bar.value
         val doc = javax.swing.text.DefaultStyledDocument()
@@ -224,13 +224,13 @@ class MessageHistoryPanel(
             javax.swing.text.StyleConstants.setForeground(this, com.intellij.ui.JBColor.foreground())
             javax.swing.text.StyleConstants.setSpaceBelow(this, JBUI.scale(10).toFloat())
         }
-        for (p in pairs.asReversed()) {
+        for ((question, answer) in pairs.asReversed()) {
             var at = doc.length
-            doc.insertString(at, "Q: " + p.question + "\n", null)
+            doc.insertString(at, question + "\n", null)
             doc.setParagraphAttributes(at, doc.length - at, q, false)
             doc.setCharacterAttributes(at, doc.length - at, q, true)
             at = doc.length
-            doc.insertString(at, (p.answer.ifEmpty { "\u2026" }) + "\n", null)
+            doc.insertString(at, answer.ifEmpty { "\u2026" } + "\n", null)
             doc.setParagraphAttributes(at, doc.length - at, a, false)
             doc.setCharacterAttributes(at, doc.length - at, a, true)
         }
@@ -374,6 +374,17 @@ class MessageHistoryPanel(
             // Use the first line as the search key for terminal buffer matching
             val firstLine = text.lineSequence().first().trim()
             return if (firstLine.isEmpty()) null else MessageEntry(text, firstLine, isMine(obj, text))
+        }
+
+        /** A question typed while Claude was busy: queued, then handed to it mid-turn. */
+        fun parseQueuedRecord(obj: JsonObject): MessageEntry? {
+            if (obj.get("type")?.takeIf { it.isJsonPrimitive }?.asString != "attachment") return null
+            val a = obj.getAsJsonObject("attachment") ?: return null
+            if (a.get("type")?.takeIf { it.isJsonPrimitive }?.asString != "queued_command") return null
+            if (a.getAsJsonObject("origin")?.get("kind")?.takeIf { it.isJsonPrimitive }?.asString != "human") return null
+            val text = QaCollector.promptText(a.get("prompt")) ?: return null
+            val firstLine = text.lineSequence().first().trim()
+            return if (firstLine.isEmpty()) null else MessageEntry(text, firstLine, true)
         }
 
         fun extractText(obj: JsonObject): String? {
