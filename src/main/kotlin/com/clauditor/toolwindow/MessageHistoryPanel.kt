@@ -39,7 +39,9 @@ class MessageHistoryPanel(
     private val widget: JBTerminalWidget,
     private val sessionIdProvider: () -> String?,
     private val workingDirProvider: () -> String?,
-    parent: Disposable
+    parent: Disposable,
+    /** Q&A wants a wide panel to read answers in; the editor resizes its splitter. */
+    private val onWide: (Boolean) -> Unit = {}
 ) : JPanel(BorderLayout()), Disposable {
 
     private val log = Logger.getInstance(MessageHistoryPanel::class.java)
@@ -59,6 +61,18 @@ class MessageHistoryPanel(
         toolTipText = "Hide messages from plugins, other sessions, background tasks and Claude Code itself"
         isOpaque = false
     }
+
+    /** Q&A: each typed question with Claude's reply under it, read from the transcript on disk. */
+    private val qa = QaCollector()
+    private val messagesMode = JRadioButton("Messages", true).apply { isOpaque = false; isFocusable = false }
+    private val qaMode = JRadioButton("Q&A").apply { isOpaque = false; isFocusable = false }
+    private val cards = java.awt.CardLayout()
+    private val center = JPanel(cards)
+    private val qaPane = JTextPane().apply {
+        isEditable = false
+        border = JBUI.Borders.empty(6, 8)
+    }
+    private val qaScroll = ScrollPaneFactory.createScrollPane(qaPane)
 
     init {
         border = JBUI.Borders.empty()
@@ -81,12 +95,22 @@ class MessageHistoryPanel(
             val label = JLabel("Messages")
             label.font = label.font.deriveFont(java.awt.Font.BOLD)
             add(label, BorderLayout.WEST)
+            val modes = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
+                isOpaque = false
+                add(messagesMode); add(qaMode)
+            }
+            add(modes, BorderLayout.CENTER)
             add(onlyMine, BorderLayout.SOUTH)
         }
+        ButtonGroup().apply { add(messagesMode); add(qaMode) }
         onlyMine.addActionListener { showEntries(synchronized(this) { entries.toList() }) }
+        messagesMode.addActionListener { setQaMode(false) }
+        qaMode.addActionListener { setQaMode(true) }
 
+        center.add(ScrollPaneFactory.createScrollPane(list), "messages")
+        center.add(qaScroll, "qa")
         add(header, BorderLayout.NORTH)
-        add(ScrollPaneFactory.createScrollPane(list), BorderLayout.CENTER)
+        add(center, BorderLayout.CENTER)
 
         Disposer.register(parent, this)
         trackVisibility()
@@ -141,24 +165,77 @@ class MessageHistoryPanel(
             lastPath = jsonlPath
             tail.reset()
             entries.clear()
+            qa.clear()
         }
 
         // Only repaint when the *list* changed: appended lines are mostly assistant/tool
         // records, and rebuilding the model on every one would churn the EDT for nothing.
         var changed = false
+        var qaChanged = false
         try {
             tail.consume(
                 jsonlPath,
-                onRestart = { entries.clear(); changed = true },
-                onLine = { line -> parseUserMessage(line)?.let { entries.add(it); changed = true } }
+                onRestart = { entries.clear(); qa.clear(); changed = true; qaChanged = true },
+                onLine = { line ->
+                    val obj = parseObject(line) ?: return@consume
+                    parseUserRecord(obj)?.let { entries.add(it); changed = true }
+                    if (qa.accept(obj)) qaChanged = true
+                }
             )
         } catch (_: Exception) {
             return
         }
-        if (!changed) return
+        if (changed) {
+            val snapshot = entries.toList()
+            ApplicationManager.getApplication().invokeLater { showEntries(snapshot) }
+        }
+        if (qaChanged) {
+            val pairs = qa.pairs.map { it.copy() }
+            ApplicationManager.getApplication().invokeLater { showQa(pairs) }
+        }
+    }
 
-        val snapshot = entries.toList()
-        ApplicationManager.getApplication().invokeLater { showEntries(snapshot) }
+    private fun parseObject(line: String): JsonObject? =
+        if (line.isBlank()) null else try { gson.fromJson(line, JsonObject::class.java) } catch (_: Exception) { null }
+
+    private fun setQaMode(on: Boolean) {
+        cards.show(center, if (on) "qa" else "messages")
+        onlyMine.isVisible = !on
+        onWide(on)
+    }
+
+    /** Fill the Q&A view, newest question first, its answer under it. Keeps the reader's
+     *  scroll position across the 3s refresh. EDT only. */
+    private fun showQa(pairs: List<QaPair>) {
+        val bar = qaScroll.verticalScrollBar
+        val keep = bar.value
+        val doc = javax.swing.text.DefaultStyledDocument()
+        val base = list.font
+        val q = javax.swing.text.SimpleAttributeSet().apply {
+            javax.swing.text.StyleConstants.setBold(this, true)
+            javax.swing.text.StyleConstants.setFontFamily(this, base.family)
+            javax.swing.text.StyleConstants.setFontSize(this, base.size)
+            javax.swing.text.StyleConstants.setForeground(this, com.intellij.ui.JBColor.namedColor("Link.activeForeground", com.intellij.ui.JBColor.BLUE))
+            javax.swing.text.StyleConstants.setSpaceAbove(this, JBUI.scale(10).toFloat())
+        }
+        val a = javax.swing.text.SimpleAttributeSet().apply {
+            javax.swing.text.StyleConstants.setFontFamily(this, base.family)
+            javax.swing.text.StyleConstants.setFontSize(this, base.size)
+            javax.swing.text.StyleConstants.setForeground(this, com.intellij.ui.JBColor.foreground())
+            javax.swing.text.StyleConstants.setSpaceBelow(this, JBUI.scale(10).toFloat())
+        }
+        for (p in pairs.asReversed()) {
+            var at = doc.length
+            doc.insertString(at, "Q: " + p.question + "\n", null)
+            doc.setParagraphAttributes(at, doc.length - at, q, false)
+            doc.setCharacterAttributes(at, doc.length - at, q, true)
+            at = doc.length
+            doc.insertString(at, (p.answer.ifEmpty { "\u2026" }) + "\n", null)
+            doc.setParagraphAttributes(at, doc.length - at, a, false)
+            doc.setCharacterAttributes(at, doc.length - at, a, true)
+        }
+        qaPane.styledDocument = doc
+        SwingUtilities.invokeLater { bar.value = keep }
     }
 
     /** Fill the list from [all], newest first, leaving out what the user did not type while
@@ -167,9 +244,6 @@ class MessageHistoryPanel(
         listModel.clear()
         all.asReversed().filter { !onlyMine.isSelected || it.mine }.forEach { listModel.addElement(it) }
     }
-
-    /** A user message from one transcript line, or null for any other record type. */
-    private fun parseUserMessage(line: String): MessageEntry? = parseUserRecord(gson, line)
 
     private fun scrollToMessage(listIndex: Int) {
         val entry = listModel.getElementAt(listIndex)
@@ -288,23 +362,21 @@ class MessageHistoryPanel(
         }
 
         /** A user message from one transcript line, or null for any other record type. */
-        fun parseUserRecord(line: String): MessageEntry? = parseUserRecord(sharedGson, line)
-
-        private fun parseUserRecord(gson: Gson, line: String): MessageEntry? {
+        fun parseUserRecord(line: String): MessageEntry? {
             if (line.isBlank()) return null
-            return try {
-                val obj = gson.fromJson(line, JsonObject::class.java)
-                if (obj.get("type")?.asString != "user") return null
-                val text = extractText(obj) ?: return null
-                // Use the first line as the search key for terminal buffer matching
-                val firstLine = text.lineSequence().first().trim()
-                if (firstLine.isEmpty()) null else MessageEntry(text, firstLine, isMine(obj, text))
-            } catch (_: Exception) {
-                null
-            }
+            return try { parseUserRecord(sharedGson.fromJson(line, JsonObject::class.java)) } catch (_: Exception) { null }
         }
 
-        private fun extractText(obj: JsonObject): String? {
+        /** A user message from one parsed transcript record, or null for any other record type. */
+        fun parseUserRecord(obj: JsonObject): MessageEntry? {
+            if (obj.get("type")?.takeIf { it.isJsonPrimitive }?.asString != "user") return null
+            val text = extractText(obj) ?: return null
+            // Use the first line as the search key for terminal buffer matching
+            val firstLine = text.lineSequence().first().trim()
+            return if (firstLine.isEmpty()) null else MessageEntry(text, firstLine, isMine(obj, text))
+        }
+
+        fun extractText(obj: JsonObject): String? {
             val message = obj.getAsJsonObject("message") ?: return null
             val content = message.get("content") ?: return null
             return when {

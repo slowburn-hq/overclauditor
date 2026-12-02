@@ -400,7 +400,10 @@ class ClaudeSessionEditor(
 
 
         // Message history side panel
-        historyPanel = MessageHistoryPanel(project, session.widget, { file.sessionId }, { file.workingDir }, sessionDisposable)
+        historyPanel = MessageHistoryPanel(project, session.widget, { file.sessionId }, { file.workingDir }, sessionDisposable) { wide ->
+            // Q&A is read, not scanned: give it most of the tab. Messages goes back to a strip.
+            historySplitter?.proportion = if (wide) 0.3f else 0.8f
+        }
         historySplitter = JBSplitter(false, 0.8f).apply {
             firstComponent = session.widget.component
             secondComponent = null  // starts closed
