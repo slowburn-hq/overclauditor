@@ -66,7 +66,9 @@ object ClaudePathEncoder {
         val wtDir = Path.of(projectBasePath, ".claude", "worktrees")
         if (!Files.isDirectory(wtDir)) return emptyList()
         return Files.list(wtDir).use { stream ->
-            stream.filter { Files.isDirectory(it) }
+            // Not a symlink: a /rename leaves one at a worktree's old path while the session
+            // launched there runs (its hooks hold that path); it is not another worktree.
+            stream.filter { Files.isDirectory(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) }
                 .map { it.fileName.toString() }
                 .toList()
         }

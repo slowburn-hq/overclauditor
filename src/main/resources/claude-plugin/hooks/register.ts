@@ -4,26 +4,47 @@ import type { EngineInterface, Register } from 'claude-code'
 export const worktreeSlug = (title: string): string =>
   title.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 64)
 
+/** Why a `$.tool.call` did not run: a refusal (`deny`) or the tool's own error (`isError`). */
+function failed(r: object): string | null {
+  if ('deny' in r && r.deny) return String(r.deny)
+  if ('isError' in r && r.isError) return String(('text' in r && r.text) || ('result' in r && r.result) || 'failed').replace(/<\/?tool_use_error>/g, '').trim()
+  return null
+}
+
 /**
  * Move the session's worktree to `.claude/worktrees/<name>` and its branch to `worktree-<name>`,
  * so the user's /rename names the worktree the way the IDE's own naming does (session name,
  * worktree and tab in step). The CLI holds the worktree's path, so it steps out (ExitWorktree
  * keep), git moves it, and it steps back in at the new path. Returns a line for the person.
+ *
+ * A session LAUNCHED inside the worktree (the IDE resumes worktree sessions there) keeps that
+ * folder as its project folder for good: its hooks run `$CLAUDE_PROJECT_DIR/...`, which nothing
+ * can change mid-session. The old path is left as a symlink to the new folder, recorded in
+ * [links] and removed when the session ends.
  */
-async function renameWorktree($: EngineInterface, name: string): Promise<string | null> {
+async function renameWorktree($: EngineInterface, name: string, links: Set<string>): Promise<string | null> {
   const cwd = await $.session.cwd()
   const m = /^(.*)\/\.claude\/worktrees\/([^/]+)$/.exec(cwd)
   if (!m || !name) return null
   const [, main, old] = m
   if (old === name) return null
-  const to = `${main}/.claude/worktrees/${name}`
+  const root = `${main}/.claude/worktrees/`
+  const to = root + name
   if (await $.fs.exists(to)) return `Worktree not renamed: ${to} exists.`
   const branch = (await $.process.run(['git', 'branch', '--show-current'], { cwd })).stdout.trim()
   const renameBranch = branch === `worktree-${old}`
   if (renameBranch && (await $.process.run(['git', 'rev-parse', '--verify', '--quiet', `refs/heads/worktree-${name}`], { cwd: main })).exitCode === 0)
     return `Worktree not renamed: branch worktree-${name} exists.`
+  // The worktree folder the session was launched in, if any: its pinned project folder.
+  const launch = (await $.env.get('PWD')) ?? ''
+  const pinned = launch.startsWith(root) ? root + launch.slice(root.length).split('/')[0] : null
+  // A session started (or resumed) inside the worktree folder may have no worktree session to
+  // exit: ExitWorktree fails, and /cd takes it to the main checkout instead.
   const out = await $.tool.call({ tool: 'ExitWorktree', action: 'keep' })
-  if ('deny' in out && out.deny) return `Worktree not renamed: ${out.deny}`
+  if (failed(out)) {
+    await $.command.run({ command: 'cd', args: main })
+    if ((await $.session.cwd()) !== main) return 'Worktree not renamed: the session could not leave it.'
+  }
   const moved = await $.process.run(['git', 'worktree', 'move', '--force', '--force', cwd, to], { cwd: main })
   const at = moved.exitCode === 0 ? to : cwd
   let note = moved.exitCode === 0 ? `Worktree renamed: ${name}` : `Worktree not renamed: ${moved.stderr.trim()}`
@@ -31,8 +52,18 @@ async function renameWorktree($: EngineInterface, name: string): Promise<string 
     const b = await $.process.run(['git', 'branch', '-m', branch, `worktree-${name}`], { cwd: main })
     if (b.exitCode !== 0) note += ` (branch kept: ${b.stderr.trim()})`
   }
+  if (moved.exitCode === 0 && pinned && (pinned === cwd || links.has(pinned))) {
+    const ln = await $.process.run(['ln', '-sfn', to, pinned])
+    if (ln.exitCode === 0) links.add(pinned)
+    else note += ` (hooks may fail until restart: ${ln.stderr.trim()})`
+  }
   const back = await $.tool.call({ tool: 'EnterWorktree', path: at })
-  note += 'deny' in back && back.deny ? `; re-enter ${at} by hand: ${back.deny}` : `, at ${at}`
+  let lost = failed(back)
+  if (lost) {
+    await $.command.run({ command: 'cd', args: at })
+    if ((await $.session.cwd()) === at) lost = null
+  }
+  note += lost ? `; re-enter ${at} by hand: ${lost}` : `, at ${at}`
   return note
 }
 
@@ -48,6 +79,12 @@ export const register: Register = on => {
   // busy, and mid-turn the model may be running there); its note rides the next prompt.
   let pendingWorktree: string | null = null
   let worktreeNote: string | null = null
+  const links = new Set<string>()
+  on('session.end', async ($, e, next) => {
+    for (const l of links) if ((await $.process.run(['test', '-L', l])).exitCode === 0) await $.process.run(['rm', l])
+    links.clear()
+    return next(e)
+  })
   on('command.run', { command: 'rename' }, async ($, e, next) => {
     const r = await next(e)
     if (/\/\.claude\/worktrees\/[^/]+$/.test(await $.session.cwd())) pendingWorktree = worktreeSlug(e.args)
@@ -67,7 +104,7 @@ export const register: Register = on => {
       if (pendingWorktree === null || status === 'busy' || status === 'waiting') return
       const name = pendingWorktree
       pendingWorktree = null
-      const note = await renameWorktree($, name)
+      const note = await renameWorktree($, name, links)
       if (!note) return
       await $.ui.toast(note)
       worktreeNote = `The user's /rename moved this session's worktree. ${note}. Use the new path from here on.`
