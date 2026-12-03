@@ -4,6 +4,49 @@ import type { EngineInterface, Register } from 'claude-code'
 export const worktreeSlug = (title: string): string =>
   title.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 64)
 
+/** Store key prefix: one per old-path symlink, its value the id of the session that needs it. */
+const LINK_KEY = 'worktreeLink:'
+
+/** This session's id: its transcript's file name. */
+async function sessionId($: EngineInterface): Promise<string> {
+  return (await $.session.info()).transcriptPath.split(/[\\/]/).pop()!.replace(/\.jsonl$/, '')
+}
+
+/**
+ * The ids of the sessions running now: Claude Code's registry (`<config>/sessions/<pid>.json`),
+ * each entry kept while its pid is alive. A dead process can leave its entry behind.
+ */
+async function liveSessions($: EngineInterface): Promise<Set<string>> {
+  const config = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${await $.env.get('HOME')}/.claude`
+  const live = new Set<string>()
+  for (const f of await $.fs.list(`${config}/sessions`).catch(() => [])) {
+    if (!f.name.endsWith('.json')) continue
+    try {
+      const j = JSON.parse(String(await $.fs.read(`${config}/sessions/${f.name}`))) as { pid?: number; sessionId?: string }
+      if (j.sessionId && j.pid && (await $.process.run(['kill', '-0', String(j.pid)])).exitCode === 0) live.add(j.sessionId)
+    } catch { /* half-written or unreadable: skip */ }
+  }
+  return live
+}
+
+/** Remove [path] if it is still a symlink (never a worktree that came back under that name), and its key. */
+async function dropLink($: EngineInterface, path: string): Promise<void> {
+  try { if ((await $.fs.stat(path)).isLink) await $.fs.remove(path) } catch { /* gone already */ }
+  await $.store.delete(LINK_KEY + path)
+}
+
+/**
+ * Remove the old-path symlinks whose session is gone: one that crashed never ran its
+ * session.end. A leftover link would block a new worktree of that name and dangle once its
+ * target is removed. Run at every session start; a running owner's link is kept.
+ */
+async function sweepLinks($: EngineInterface): Promise<void> {
+  const keys = (await $.store.keys()).filter(k => k.startsWith(LINK_KEY))
+  if (keys.length === 0) return
+  const live = await liveSessions($)
+  for (const key of keys) if (!live.has(String((await $.store.get(key)) ?? ''))) await dropLink($, key.slice(LINK_KEY.length))
+}
+
 /** Why a `$.tool.call` did not run: a refusal (`deny`) or the tool's own error (`isError`). */
 function failed(r: object): string | null {
   if ('deny' in r && r.deny) return String(r.deny)
@@ -22,7 +65,7 @@ function failed(r: object): string | null {
  * can change mid-session. The old path is left as a symlink to the new folder, recorded in
  * [links] and removed when the session ends.
  */
-async function renameWorktree($: EngineInterface, name: string, links: Set<string>): Promise<string | null> {
+async function renameWorktree($: EngineInterface, name: string, links: Set<string>, launch: string): Promise<string | null> {
   const cwd = await $.session.cwd()
   const m = /^(.*)\/\.claude\/worktrees\/([^/]+)$/.exec(cwd)
   if (!m || !name) return null
@@ -36,7 +79,6 @@ async function renameWorktree($: EngineInterface, name: string, links: Set<strin
   if (renameBranch && (await $.process.run(['git', 'rev-parse', '--verify', '--quiet', `refs/heads/worktree-${name}`], { cwd: main })).exitCode === 0)
     return `Worktree not renamed: branch worktree-${name} exists.`
   // The worktree folder the session was launched in, if any: its pinned project folder.
-  const launch = (await $.env.get('PWD')) ?? ''
   const pinned = launch.startsWith(root) ? root + launch.slice(root.length).split('/')[0] : null
   // A session started (or resumed) inside the worktree folder may have no worktree session to
   // exit: ExitWorktree fails, and /cd takes it to the main checkout instead.
@@ -54,7 +96,10 @@ async function renameWorktree($: EngineInterface, name: string, links: Set<strin
   }
   if (moved.exitCode === 0 && pinned && (pinned === cwd || links.has(pinned))) {
     const ln = await $.process.run(['ln', '-sfn', to, pinned])
-    if (ln.exitCode === 0) links.add(pinned)
+    if (ln.exitCode === 0) {
+      links.add(pinned)
+      await $.store.set(LINK_KEY + pinned, await sessionId($))
+    }
     else note += ` (hooks may fail until restart: ${ln.stderr.trim()})`
   }
   const back = await $.tool.call({ tool: 'EnterWorktree', path: at })
@@ -80,8 +125,10 @@ export const register: Register = on => {
   let pendingWorktree: string | null = null
   let worktreeNote: string | null = null
   const links = new Set<string>()
+  /** The session's project folder at start: where it was launched (PWD is the IDE's own when it starts claude without a shell). */
+  let launch = ''
   on('session.end', async ($, e, next) => {
-    for (const l of links) if ((await $.process.run(['test', '-L', l])).exitCode === 0) await $.process.run(['rm', l])
+    for (const l of links) await dropLink($, l)
     links.clear()
     return next(e)
   })
@@ -99,12 +146,14 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const r = await next(e)
+    launch = (await $.session.root()) || ((await $.env.get('PWD')) ?? '')
+    sweepLinks($).catch(() => {})
     $.clock.every(1000, async () => {
       const status = (await $.session.info()).state?.status
       if (pendingWorktree === null || status === 'busy' || status === 'waiting') return
       const name = pendingWorktree
       pendingWorktree = null
-      const note = await renameWorktree($, name, links)
+      const note = await renameWorktree($, name, links, launch)
       if (!note) return
       await $.ui.toast(note)
       worktreeNote = `The user's /rename moved this session's worktree. ${note}. Use the new path from here on.`

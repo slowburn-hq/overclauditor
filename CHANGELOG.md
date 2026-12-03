@@ -13,7 +13,8 @@ Clauditor 0.7.30 (https://github.com/bdkent/clauditor).
   folder or `worktree-<name>` branch is taken is refused. The session list follows the move: a
   session filed under its old worktree's name stays listed, resumes in the new folder, and the new
   folder is not shown as an orphan. A session launched inside the worktree (as the IDE resumes
-  them) keeps its hooks working: the old path stays a symlink to the new folder until it ends.
+  them) keeps its hooks working: the old path stays a symlink to the new folder until it ends;
+  one left by a session that crashed is removed when the next session starts.
 - The model dropdown and the automatic session naming run inside the session (a bundled hooks
   module, `claude-plugin/hooks`) instead of typing `/model` and `/rename` into the terminal: the
   prompt box and a half-written draft stay as they are, and no model picker opens. The model is
