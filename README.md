@@ -31,7 +31,8 @@ but haven't been used day to day (Windows needs Git for Windows, as Claude Code 
   script writes (`summary` in the config).
 - **Tab titles are pinned.** A tab keeps its title until the session moves to another
   worktree, first edits a file (a question turned into work), you `/rename` it, or Claude Code
-  writes a new title itself. Never on every prompt.
+  writes a new title itself. Never on every prompt. A `/rename` in a worktree session renames
+  the worktree's folder and branch too.
 - **The session list** is built in the background with a streaming parser, and a saved index
   means each start only reads what was added since. Large histories (gigabytes of
   transcripts) no longer freeze the IDE.

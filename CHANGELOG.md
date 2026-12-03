@@ -6,6 +6,10 @@ Clauditor 0.7.30 (https://github.com/bdkent/clauditor).
 ## 0.7.30-oc
 
 ### Added
+- `/rename` in a worktree session also renames the worktree: its folder (`.claude/worktrees/<name>`)
+  and branch (`worktree-<name>`) take the new name in lowercase-dash form ("UI test" -> `ui-test`), so
+  the session name, worktree and tab agree as they do after the plugin's own naming. The move runs
+  once the session is idle and Claude is told the new path with the next prompt.
 - The model dropdown and the automatic session naming run inside the session (a bundled hooks
   module, `claude-plugin/hooks`) instead of typing `/model` and `/rename` into the terminal: the
   prompt box and a half-written draft stay as they are, and no model picker opens. The model is
