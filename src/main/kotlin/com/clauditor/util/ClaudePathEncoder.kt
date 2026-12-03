@@ -72,6 +72,19 @@ object ClaudePathEncoder {
         }
     }
 
+    /**
+     * Every transcript folder of a worktree of [projectBasePath], its worktree on disk or not: a
+     * session filed under its first worktree keeps writing there after a /rename moves the folder.
+     */
+    fun allWorktreeProjectDirs(projectBasePath: String): List<Path> {
+        val prefix = worktreeProjectDir(projectBasePath, "").fileName.toString()
+        val projects = Path.of(System.getProperty("user.home"), ".claude", "projects")
+        if (!Files.isDirectory(projects)) return emptyList()
+        return Files.list(projects).use { stream ->
+            stream.filter { it.fileName.toString().startsWith(prefix) && it.fileName.toString().length > prefix.length && Files.isDirectory(it) }.toList()
+        }
+    }
+
     fun worktreeAbsolutePath(projectBasePath: String, worktreeName: String): String =
         Path.of(projectBasePath, ".claude", "worktrees", worktreeName).toAbsolutePath().toString()
 

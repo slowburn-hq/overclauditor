@@ -625,6 +625,8 @@ class ClaudeSessionEditor(
 
     private fun transcriptPath(sessionId: String): Path? {
         val basePath = project.basePath ?: return null
+        // The listed file: a session filed under a worktree a /rename has since moved isn't under the new name.
+        ClaudeSessionService.getInstance(project).getSessions().find { it.sessionId == sessionId }?.transcript?.let { return it }
         val workingDir = file.workingDir
         val projectDir = if (file.isWorktreeSession && workingDir != null) {
             val wtName = Path.of(workingDir).fileName.toString()

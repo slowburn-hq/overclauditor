@@ -16,7 +16,9 @@ data class SessionDisplay(
     /** The latest /rename, i.e. a custom title set after the first prompt. */
     val renamedTitle: String? = null,
     /** The session's latest reply is an API error (see ClaudeSessionService.lastApiError). */
-    val hasError: Boolean = false
+    val hasError: Boolean = false,
+    /** The transcript file. Filed under the worktree the session started in, which a /rename may have moved since. */
+    val transcript: java.nio.file.Path? = null
 ) {
     val displayName: String
         get() = name

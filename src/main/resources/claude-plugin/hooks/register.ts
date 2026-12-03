@@ -19,12 +19,15 @@ async function renameWorktree($: EngineInterface, name: string): Promise<string 
   const to = `${main}/.claude/worktrees/${name}`
   if (await $.fs.exists(to)) return `Worktree not renamed: ${to} exists.`
   const branch = (await $.process.run(['git', 'branch', '--show-current'], { cwd })).stdout.trim()
+  const renameBranch = branch === `worktree-${old}`
+  if (renameBranch && (await $.process.run(['git', 'rev-parse', '--verify', '--quiet', `refs/heads/worktree-${name}`], { cwd: main })).exitCode === 0)
+    return `Worktree not renamed: branch worktree-${name} exists.`
   const out = await $.tool.call({ tool: 'ExitWorktree', action: 'keep' })
   if ('deny' in out && out.deny) return `Worktree not renamed: ${out.deny}`
   const moved = await $.process.run(['git', 'worktree', 'move', '--force', '--force', cwd, to], { cwd: main })
   const at = moved.exitCode === 0 ? to : cwd
   let note = moved.exitCode === 0 ? `Worktree renamed: ${name}` : `Worktree not renamed: ${moved.stderr.trim()}`
-  if (moved.exitCode === 0 && branch === `worktree-${old}`) {
+  if (moved.exitCode === 0 && renameBranch) {
     const b = await $.process.run(['git', 'branch', '-m', branch, `worktree-${name}`], { cwd: main })
     if (b.exitCode !== 0) note += ` (branch kept: ${b.stderr.trim()})`
   }

@@ -59,7 +59,8 @@ class ClaudeSessionService(private val project: Project) : Disposable {
         val messageCount: Int = 0,
         val lastApiError: Boolean = false,
         val gitBranch: String? = null,
-        val lastTimestampMs: Long = 0
+        val lastTimestampMs: Long = 0,
+        val lastCwd: String? = null
     )
 
     private val indexFile: Path by lazy {
@@ -88,6 +89,7 @@ class ClaudeSessionService(private val project: Project) : Disposable {
         acc.lastApiError = e.lastApiError
         acc.gitBranch = e.gitBranch
         acc.lastTimestamp = Instant.ofEpochMilli(e.lastTimestampMs)
+        acc.lastCwd = e.lastCwd
         return acc
     }
 
@@ -99,7 +101,8 @@ class ClaudeSessionService(private val project: Project) : Disposable {
                     out[path.toString()] = IndexEntry(
                         offset = acc.tail.offset, firstPrompt = acc.firstPrompt, customTitle = acc.customTitle,
                         renamedTitle = acc.renamedTitle, aiTitle = acc.aiTitle, messageCount = acc.messageCount,
-                        lastApiError = acc.lastApiError, gitBranch = acc.gitBranch, lastTimestampMs = acc.lastTimestamp.toEpochMilli()
+                        lastApiError = acc.lastApiError, gitBranch = acc.gitBranch, lastTimestampMs = acc.lastTimestamp.toEpochMilli(),
+                        lastCwd = acc.lastCwd
                     )
                 }
             }
@@ -130,6 +133,8 @@ class ClaudeSessionService(private val project: Project) : Disposable {
         var messageCount = 0
         var gitBranch: String? = null
         var lastTimestamp: Instant = Instant.EPOCH
+        /** The folder the newest line was written in: where the session works now (a /rename can move its worktree). */
+        var lastCwd: String? = null
 
         /** Drop everything: the file was rewritten, so accumulated totals no longer apply. */
         fun reset() {
@@ -141,6 +146,7 @@ class ClaudeSessionService(private val project: Project) : Disposable {
             messageCount = 0
             gitBranch = null
             lastTimestamp = Instant.EPOCH
+            lastCwd = null
         }
     }
 
@@ -187,13 +193,11 @@ class ClaudeSessionService(private val project: Project) : Disposable {
 
         // Find the session to determine if it's from a worktree
         val session = cachedSessions?.find { it.sessionId == sessionId }
-        val projectDir = if (session?.worktreeName != null) {
+        val jsonlPath = session?.transcript ?: if (session?.worktreeName != null) {
             ClaudePathEncoder.worktreeProjectDir(basePath, session.worktreeName)
         } else {
             ClaudePathEncoder.projectDir(basePath)
-        }
-
-        val jsonlPath = projectDir.resolve("$sessionId.jsonl")
+        }.resolve("$sessionId.jsonl")
 
         try {
             Files.deleteIfExists(jsonlPath)
@@ -203,7 +207,7 @@ class ClaudeSessionService(private val project: Project) : Disposable {
         }
 
         // Remove session subdirectory (tool-results, subagents, etc.)
-        val sessionDir = projectDir.resolve(sessionId)
+        val sessionDir = jsonlPath.resolveSibling(sessionId)
         try {
             if (Files.isDirectory(sessionDir)) {
                 Files.walk(sessionDir).use { paths ->
@@ -298,6 +302,7 @@ class ClaudeSessionService(private val project: Project) : Disposable {
             for (name in ClaudePathEncoder.worktreeNames(basePath)) {
                 dirsToCheck.add(ClaudePathEncoder.worktreeProjectDir(basePath, name))
             }
+            dirsToCheck.addAll(ClaudePathEncoder.allWorktreeProjectDirs(basePath))
         } catch (_: Exception) {}
 
         try {
@@ -360,9 +365,13 @@ class ClaudeSessionService(private val project: Project) : Disposable {
         val seen = java.util.HashSet<Path>()
         val mainSessions = candidateDirs.flatMap { loadSessionsFromDir(it, null, seen) }
         val wtSessions = try {
-            ClaudePathEncoder.worktreeNames(basePath).flatMap { name ->
-                val wtProjectDir = ClaudePathEncoder.worktreeProjectDir(basePath, name)
-                loadSessionsFromDir(wtProjectDir, name, seen)
+            val names = ClaudePathEncoder.worktreeNames(basePath)
+            val onDisk = names.map { ClaudePathEncoder.worktreeProjectDir(basePath, it) }.toSet()
+            names.flatMap { name ->
+                loadSessionsFromDir(ClaudePathEncoder.worktreeProjectDir(basePath, name), name, seen)
+            } + ClaudePathEncoder.allWorktreeProjectDirs(basePath).filter { it !in onDisk }.flatMap { dir ->
+                // A worktree folder that is gone: list only its sessions now working in another one (a /rename moved it).
+                loadSessionsFromDir(dir, null, seen, movedOnly = true)
             }
         } catch (_: Exception) { emptyList() }
         // Drop parse state for transcripts that are gone (deleted sessions, removed worktrees)
@@ -378,7 +387,8 @@ class ClaudeSessionService(private val project: Project) : Disposable {
     private fun loadSessionsFromDir(
         projectDir: Path,
         worktreeName: String?,
-        seen: MutableSet<Path>
+        seen: MutableSet<Path>,
+        movedOnly: Boolean = false
     ): List<SessionDisplay> {
         if (!Files.isDirectory(projectDir)) return emptyList()
 
@@ -387,9 +397,10 @@ class ClaudeSessionService(private val project: Project) : Disposable {
             Files.list(projectDir).use { stream ->
                 stream.filter { it.toString().endsWith(".jsonl") }
                     .forEach { path ->
+                        if (movedOnly && !movedAway(path)) return@forEach
                         seen.add(path)
                         try {
-                            val session = parseJsonlSession(path, worktreeName)
+                            val session = parseJsonlSession(path, worktreeName, movedOnly)
                             if (session != null) sessions.add(session)
                         } catch (e: Exception) {
                             log.warn("Failed to parse session file: $path", e)
@@ -402,7 +413,7 @@ class ClaudeSessionService(private val project: Project) : Disposable {
         return sessions.sortedByDescending { it.modified }
     }
 
-    private fun parseJsonlSession(path: Path, worktreeName: String?): SessionDisplay? {
+    private fun parseJsonlSession(path: Path, filedWorktree: String?, movedOnly: Boolean = false): SessionDisplay? {
         val sessionId = path.fileName.toString().removeSuffix(".jsonl")
         val acc = accumulators.computeIfAbsent(path) { newAccumulator(it) }
 
@@ -415,6 +426,8 @@ class ClaudeSessionService(private val project: Project) : Disposable {
             }
 
             val firstPrompt = acc.firstPrompt ?: return null
+            val worktreeName = currentWorktree(filedWorktree, acc.lastCwd, movedOnly)
+            if (movedOnly && worktreeName == null) return null
 
             // Use file modification time if no timestamp found in content
             val modified = if (acc.lastTimestamp == Instant.EPOCH) {
@@ -434,9 +447,40 @@ class ClaudeSessionService(private val project: Project) : Disposable {
                 modified = modified,
                 gitBranch = acc.gitBranch,
                 projectPath = project.basePath ?: "",
-                worktreeName = worktreeName
+                worktreeName = worktreeName,
+                transcript = path
             )
         }
+    }
+
+    /** [movedAway] answers by transcript and its modified time, so a gone worktree's transcripts aren't re-read each scan. */
+    private val movedAwayCache = java.util.concurrent.ConcurrentHashMap<Path, Pair<Long, Boolean>>()
+
+    /**
+     * Whether a transcript filed under a worktree folder that is gone now works in a worktree on disk
+     * (a /rename moved it). Read from the file's tail only: a removed worktree's transcripts are
+     * never parsed in full.
+     */
+    private fun movedAway(path: Path): Boolean {
+        val base = project.basePath ?: return false
+        val mtime = try { Files.getLastModifiedTime(path).toMillis() } catch (_: Exception) { return false }
+        movedAwayCache[path]?.let { (t, v) -> if (t == mtime) return v }
+        val wt = com.clauditor.util.ResumeFolder.lastCwd(path)?.let { com.clauditor.util.ResumeFolder.worktreeOf(it, base) }
+        val v = wt != null && Files.isDirectory(Path.of(ClaudePathEncoder.worktreeAbsolutePath(base, wt)))
+        movedAwayCache[path] = mtime to v
+        return v
+    }
+
+    /**
+     * The worktree a worktree session works in now: the one its newest line was written in when that
+     * is another worktree still on disk (a /rename moved it), else the one it is filed under. A
+     * session filed under main stays a main session ([moved]: filed under a worktree that is gone).
+     */
+    private fun currentWorktree(filed: String?, lastCwd: String?, moved: Boolean): String? {
+        val base = project.basePath ?: return filed
+        val now = lastCwd?.let { com.clauditor.util.ResumeFolder.worktreeOf(it, base) }
+            ?.takeIf { Files.isDirectory(Path.of(ClaudePathEncoder.worktreeAbsolutePath(base, it))) }
+        return if (now != null && (filed != null || moved)) now else filed
     }
 
     override fun dispose() {
@@ -463,6 +507,7 @@ class ClaudeSessionService(private val project: Project) : Disposable {
                 var customTitle: String? = null
                 var aiTitle: String? = null
                 var gitBranch: String? = null
+                var cwd: String? = null
                 var message: JsonObject? = null
                 while (r.hasNext()) {
                     when (r.nextName()) {
@@ -470,6 +515,7 @@ class ClaudeSessionService(private val project: Project) : Disposable {
                         "customTitle" -> customTitle = r.stringOrSkip()
                         "aiTitle" -> aiTitle = r.stringOrSkip()
                         "gitBranch" -> gitBranch = r.stringOrSkip()
+                        "cwd" -> cwd = r.stringOrSkip()
                         "isApiErrorMessage" -> apiError = if (r.peek() == com.google.gson.stream.JsonToken.BOOLEAN) r.nextBoolean() else { r.skipValue(); false }
                     "isMeta" -> isMeta = if (r.peek() == com.google.gson.stream.JsonToken.BOOLEAN) r.nextBoolean() else { r.skipValue(); false }
                         "timestamp" -> instant = when (r.peek()) {
@@ -512,6 +558,7 @@ class ClaudeSessionService(private val project: Project) : Disposable {
                     acc.gitBranch = gitBranch
                 }
 
+                if (cwd != null) acc.lastCwd = cwd
                 if (instant != null && instant > acc.lastTimestamp) acc.lastTimestamp = instant
             } catch (_: Exception) {
                 // Skip malformed lines

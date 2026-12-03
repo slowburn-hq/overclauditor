@@ -37,6 +37,16 @@ class TranscriptParseTest {
     }
 
     @Test
+    fun `the newest line's folder is where the session works now`() {
+        val acc = parse(
+            user("hello").replace("\"type\":\"user\"", "\"cwd\":\"/r/.claude/worktrees/old\",\"type\":\"user\""),
+            """{"type":"custom-title","customTitle":"New name","sessionId":"s"}""",
+            user("next").replace("\"type\":\"user\"", "\"cwd\":\"/r/.claude/worktrees/new-name\",\"type\":\"user\"")
+        )
+        assertEquals("/r/.claude/worktrees/new-name", acc.lastCwd)
+    }
+
+    @Test
     fun `the newest ai title wins and blank ones are ignored`() {
         val acc = parse(
             """{"type":"ai-title","aiTitle":"first","sessionId":"s"}""",
