@@ -1,6 +1,10 @@
 package com.clauditor.terminal
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.CustomShortcutSet
+import com.intellij.openapi.actionSystem.KeyboardShortcut
+import com.intellij.openapi.actionSystem.Shortcut
+import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.editor.ex.util.EditorUtil
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
@@ -12,7 +16,10 @@ import com.jediterm.terminal.model.StyleState
 import com.jediterm.terminal.model.TerminalTextBuffer
 import com.jediterm.terminal.ui.settings.SettingsProvider
 import java.awt.datatransfer.DataFlavor
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseWheelEvent
+import javax.swing.KeyStroke
 import java.io.File
 
 /**
@@ -62,7 +69,9 @@ object FilePaste {
 /**
  * The session terminal: a [JBTerminalWidget] whose paste carries copied files as paths ([FilePaste]).
  * Cmd+scroll never zooms it: the stock panel changes the font size on it, which a trackpad
- * scroll with Cmd held did by accident (user, 2026-12-05). The keyboard font actions still work.
+ * scroll with Cmd held did by accident (user, 2026-12-05). The keyboard zooms instead: Cmd+= /
+ * Cmd+- / Cmd+0 run the stock terminal font actions, which the macOS keymap leaves unbound
+ * (user, 2026-12-05). Bound on the panel, so they win over the keymap only while a session has focus.
  */
 class SessionTerminalWidget(
     project: Project,
@@ -78,5 +87,12 @@ class SessionTerminalWidget(
         override fun processMouseWheelEvent(e: MouseWheelEvent) {
             if (EditorUtil.isChangeFontSize(e)) e.consume() else super.processMouseWheelEvent(e)
         }
+    }.also { panel ->
+        val meta = if (com.intellij.openapi.util.SystemInfo.isMac) InputEvent.META_DOWN_MASK else InputEvent.CTRL_DOWN_MASK
+        fun bind(actionId: String, vararg keys: Int) = ActionUtil.wrap(actionId).registerCustomShortcutSet(
+            CustomShortcutSet(*keys.map { KeyboardShortcut(KeyStroke.getKeyStroke(it, meta), null) }.toTypedArray<Shortcut>()), panel)
+        bind("TerminalIncreaseFontSize", KeyEvent.VK_EQUALS, KeyEvent.VK_PLUS, KeyEvent.VK_ADD)
+        bind("TerminalDecreaseFontSize", KeyEvent.VK_MINUS, KeyEvent.VK_SUBTRACT)
+        bind("TerminalResetFontSize", KeyEvent.VK_0, KeyEvent.VK_NUMPAD0)
     }
 }
