@@ -1,6 +1,7 @@
 package com.clauditor.terminal
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.editor.ex.util.EditorUtil
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
 import com.intellij.terminal.JBTerminalPanel
@@ -11,6 +12,7 @@ import com.jediterm.terminal.model.StyleState
 import com.jediterm.terminal.model.TerminalTextBuffer
 import com.jediterm.terminal.ui.settings.SettingsProvider
 import java.awt.datatransfer.DataFlavor
+import java.awt.event.MouseWheelEvent
 import java.io.File
 
 /**
@@ -57,7 +59,11 @@ object FilePaste {
     }
 }
 
-/** The session terminal: a [JBTerminalWidget] whose paste carries copied files as paths ([FilePaste]). */
+/**
+ * The session terminal: a [JBTerminalWidget] whose paste carries copied files as paths ([FilePaste]).
+ * Cmd+scroll never zooms it: the stock panel changes the font size on it, which a trackpad
+ * scroll with Cmd held did by accident (user, 2026-12-05). The keyboard font actions still work.
+ */
 class SessionTerminalWidget(
     project: Project,
     settings: JBTerminalSystemSettingsProviderBase,
@@ -69,5 +75,8 @@ class SessionTerminalWidget(
         textBuffer: TerminalTextBuffer
     ): JBTerminalPanel = object : JBTerminalPanel(settingsProvider as JBTerminalSystemSettingsProviderBase, textBuffer, styleState) {
         override fun createCopyPasteHandler(): TerminalCopyPasteHandler = FilePaste.handler(super.createCopyPasteHandler())
+        override fun processMouseWheelEvent(e: MouseWheelEvent) {
+            if (EditorUtil.isChangeFontSize(e)) e.consume() else super.processMouseWheelEvent(e)
+        }
     }
 }
