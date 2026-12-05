@@ -3,8 +3,10 @@ package com.clauditor.toolwindow
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
-/** One labelled part of an answer as the panel draws it; a null [label] is the plain answer. */
-data class QaSection(val label: String?, val text: String)
+/** One labelled part of an answer as the panel draws it; a null [label] is the plain answer.
+ *  [own] is false for a mid-turn question's "turn reply": that answers the question that
+ *  started the turn, so the filter box does not count it as this question's answer. */
+data class QaSection(val label: String?, val text: String, val own: Boolean = true)
 
 /**
  * One question and Claude's answer. A question that starts a turn is answered by the turn's
@@ -28,12 +30,12 @@ data class QaPair(val question: String, val bench: Boolean = false, val midTurn:
         val m = matched
         if (m != null) {
             out += QaSection("matched", m)
-            if (final.isNotBlank() && !final.contains(m)) out += QaSection("turn reply", final)
+            if (final.isNotBlank() && !final.contains(m)) out += QaSection("turn reply", final, own = false)
         } else {
             out += QaSection("no linked answer", "")
             val r = reply?.takeIf { it.isNotBlank() && !final.contains(it) }
             if (r != null) out += QaSection("first reply", r)
-            if (final.isNotBlank()) out += QaSection("turn reply", final)
+            if (final.isNotBlank()) out += QaSection("turn reply", final, own = false)
         }
         return out
     }
@@ -41,7 +43,7 @@ data class QaPair(val question: String, val bench: Boolean = false, val midTurn:
     /** A mid-turn question nothing could be linked to. */
     val unlinked: Boolean get() = midTurn && matched == null
 
-    /** Every section's text in one string: what the filter box searches. */
+    /** Every section's text in one string. */
     val answer: String get() = sections().joinToString("\n\n") { it.text }.trim()
 }
 
@@ -236,4 +238,26 @@ class QaCollector(private val keep: Int = 200) {
             else -> null
         }
     }
+}
+
+/** The Q&A filter box: the typed phrase as one unit, any case, any run of spaces or line
+ *  breaks standing for one space, so a phrase wrapped in an answer still matches. */
+object QaPhrase {
+    fun regex(typed: String): Regex? {
+        val words = typed.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return null
+        return Regex(words.joinToString("\\s+") { Regex.escape(it) }, RegexOption.IGNORE_CASE)
+    }
+
+    /** The sections drawn under [question] for [phrase], or null when the question is
+     *  filtered out. Only its own sections are searched and, while filtering, drawn: a
+     *  reply it shares with another question is never what makes it a match. */
+    fun shown(phrase: Regex?, question: String, sections: List<QaSection>): List<QaSection>? {
+        if (phrase == null) return sections
+        val own = sections.filter { it.own }
+        return if (phrase.containsMatchIn(question) || own.any { phrase.containsMatchIn(it.text) }) own else null
+    }
+
+    /** Where [phrase] occurs in [text]. */
+    fun ranges(phrase: Regex, text: String): List<IntRange> = phrase.findAll(text).map { it.range }.toList()
 }

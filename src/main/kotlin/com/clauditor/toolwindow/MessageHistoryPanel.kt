@@ -88,7 +88,7 @@ class MessageHistoryPanel(
         border = JBUI.Borders.empty(6, 8)
     }
     private val qaScroll = ScrollPaneFactory.createScrollPane(qaPane)
-    /** Narrows Q&A to questions or answers holding this text. */
+    /** Narrows Q&A to questions whose own text or answer holds this phrase (QaPhrase). */
     private val qaFilter = com.intellij.ui.SearchTextField(false).apply {
         textEditor.emptyText.text = "Filter"
     }
@@ -291,16 +291,30 @@ class MessageHistoryPanel(
             doc.setCharacterAttributes(at, doc.length - at, attrs, true)
             return at until doc.length
         }
-        val needle = qaFilter.text.trim().lowercase()
+        val phrase = QaPhrase.regex(qaFilter.text)
+        // The editor's own search-result colours, so a match reads in any theme.
+        val found = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme
+            .getAttributes(com.intellij.openapi.editor.colors.EditorColors.TEXT_SEARCH_RESULT_ATTRIBUTES)
+        val hit = javax.swing.text.SimpleAttributeSet().apply {
+            javax.swing.text.StyleConstants.setBackground(this, found?.backgroundColor ?: com.intellij.ui.JBColor.YELLOW)
+            found?.foregroundColor?.let { javax.swing.text.StyleConstants.setForeground(this, it) }
+        }
+        fun mark(text: String, at: Int) {
+            if (phrase == null) return
+            for (r in QaPhrase.ranges(phrase, text)) doc.setCharacterAttributes(at + r.first, r.last - r.first + 1, hit, false)
+        }
         val ranges = ArrayList<Pair<IntRange, QaView>>()
         for (v in views.asReversed()) {
             if (qaUnlinked.isSelected && !v.unlinked) continue
-            if (needle.isNotEmpty() && !v.question.lowercase().contains(needle) && !v.sections.any { it.text.lowercase().contains(needle) }) continue
-            ranges += put((if (v.bench) "Bench: " else "Q: ") + v.question, q) to v
-            if (v.sections.isEmpty()) put("\u2026", a)
-            for (s in v.sections) {
+            val sections = QaPhrase.shown(phrase, v.question, v.sections) ?: continue
+            val prefix = if (v.bench) "Bench: " else "Q: "
+            val qr = put(prefix + v.question, q)
+            mark(v.question, qr.first + prefix.length)
+            ranges += qr to v
+            if (sections.isEmpty()) put("\u2026", a)
+            for (s in sections) {
                 if (s.label != null) put(s.label, if (s.label == "no linked answer") warn else label)
-                if (s.text.isNotEmpty()) put(s.text, a)
+                if (s.text.isNotEmpty()) mark(s.text, put(s.text, a).first)
             }
         }
         qaRanges = ranges

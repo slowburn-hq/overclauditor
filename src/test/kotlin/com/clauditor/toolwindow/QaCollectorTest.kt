@@ -108,7 +108,7 @@ This is how Claude Code surfaces a prompt a plugin submits between turns."""
             text("flatter paint again")).forEach { c.accept(it) }
         val q = c.pairs[1]
         assertEquals(false, q.unlinked)
-        assertEquals(listOf(QaSection("matched", "Flatter paint, another way: quantise the shading."), QaSection("turn reply", "Map built.")), q.sections())
+        assertEquals(listOf(QaSection("matched", "Flatter paint, another way: quantise the shading."), QaSection("turn reply", "Map built.", own = false)), q.sections())
     }
 
     @Test
@@ -118,7 +118,7 @@ This is how Claude Code surfaces a prompt a plugin submits between turns."""
             toolUse, text("Map built.")).forEach { c.accept(it) }
         val q = c.pairs[1]
         assertEquals(true, q.unlinked)
-        assertEquals(listOf(QaSection("no linked answer", ""), QaSection("first reply", "Carrying on."), QaSection("turn reply", "Map built.")), q.sections())
+        assertEquals(listOf(QaSection("no linked answer", ""), QaSection("first reply", "Carrying on."), QaSection("turn reply", "Map built.", own = false)), q.sections())
     }
 
     @Test
@@ -133,5 +133,47 @@ This is how Claude Code surfaces a prompt a plugin submits between turns."""
     @Test
     fun `keywords drop stop words, short words and plural s`() {
         assertEquals(setOf("smoothing", "max", "amount", "crease"), QaCollector.keywords("is that the max amount of smoothing? creases"))
+    }
+
+    @Test
+    fun `filter matches the whole phrase, any case, across a line break`() {
+        val p = QaPhrase.regex("  Max  AMOUNT ")!!
+        assertEquals(listOf(8..17, 27..36), QaPhrase.ranges(p, "is that max amount, or the max\namount?"))
+        assertEquals(emptyList<IntRange>(), QaPhrase.ranges(p, "amount max, max of the amount"))
+        assertEquals(null, QaPhrase.regex("   "))
+        assertEquals(listOf(0..3), QaPhrase.ranges(QaPhrase.regex("a.b?")!!, "a.b? axb"))
+    }
+
+    @Test
+    fun `filter highlights every match, unicode and punctuation literal`() {
+        val p = QaPhrase.regex("Café — Ok")!!
+        assertEquals(listOf(0..8, 10..19), QaPhrase.ranges(p, "café — ok café\t—  OK"))
+        assertEquals(listOf(0..8), QaPhrase.ranges(p, "CAFÉ — OK"))
+        assertEquals(listOf(3..5), QaPhrase.ranges(QaPhrase.regex("(x)")!!, "xx (x) x"))
+        assertEquals(listOf(0..2), QaPhrase.ranges(QaPhrase.regex("a\\b")!!, "a\\b ab"))
+    }
+
+    @Test
+    fun `filter searches each question with its own answer only`() {
+        val c = QaCollector()
+        listOf(human("Build the map"), text("Starting."), toolUse, queued("is the paint flatter now with quantise shading?"),
+            text("Flatter paint, another way: quantise the shading."), toolUse, toolResult,
+            text("Map built and the shoreline glows.")).forEach { c.accept(it) }
+        val (start, mid) = c.pairs
+        assertEquals(false, mid.unlinked)
+        val shore = QaPhrase.regex("shoreline glows")
+        // The turn's final reply answers the question that started the turn...
+        assertEquals(listOf(QaSection(null, "Map built and the shoreline glows.")), QaPhrase.shown(shore, start.question, start.sections()))
+        // ...not the mid-turn one it is drawn under as "turn reply".
+        assertEquals(null, QaPhrase.shown(shore, mid.question, mid.sections()))
+        // Its own matched reply still finds it, and the shared reply is left out while filtering.
+        assertEquals(listOf(QaSection("matched", "Flatter paint, another way: quantise the shading.")),
+            QaPhrase.shown(QaPhrase.regex("ANOTHER way"), mid.question, mid.sections()))
+        assertEquals(null, QaPhrase.shown(QaPhrase.regex("another way"), start.question, start.sections()))
+        // The question's own text matches too; no filter draws every section.
+        assertEquals(1, QaPhrase.shown(QaPhrase.regex("paint FLATTER"), mid.question, mid.sections())!!.size)
+        assertEquals(mid.sections(), QaPhrase.shown(null, mid.question, mid.sections()))
+        // A phrase split across the question and its answer is not one match.
+        assertEquals(null, QaPhrase.shown(QaPhrase.regex("map starting"), start.question, start.sections()))
     }
 }
