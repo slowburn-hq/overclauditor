@@ -29,11 +29,11 @@ Fork of Clauditor (bdkent/clauditor, remote `upstream`) with the owner's changes
   /rename, a new CLI ai-title, a worktree change, or the session's first file write — the
   user wants them to change RARELY. Read the comment above `syncTitle` before adding a trigger.
 
-## One-off cleanup — open until 2026-12-14, then delete this section
+## One-off cleanup — from 2026-12-08 (not before) to 2026-12-14, then delete this section
 
 oc.80 moved the hook scripts to fixed paths (`$TMPDIR/clauditor-notify.sh`,
 `clauditor-statusline.sh`). To keep sessions started before it alive, four old-named copies in
-`$TMPDIR` were locked against deletion with `chflags uchg`. On first session here, if no running
+`$TMPDIR` were locked against deletion with `chflags uchg`. On or after 2026-12-08, if no running
 `claude` process still has `--settings .../clauditor-settings-*` from before oc.80 was installed
 (`ps -axo pid,lstart,command | grep clauditor-settings`), clean up without asking:
 `chflags nouchg $TMPDIR/clauditor-*-[0-9]*.sh && rm $TMPDIR/clauditor-*-[0-9]*.sh`, then
