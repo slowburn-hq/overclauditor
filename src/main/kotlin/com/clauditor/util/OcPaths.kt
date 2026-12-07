@@ -61,10 +61,50 @@ object OcPaths {
         root
     } catch (_: Exception) { null }
 
-    /** Temp files the status line, notify hooks and launch settings leave if the IDE dies mid-session. */
-    fun sweepStaleTempFiles(maxAgeMs: Long = 24L * 3600 * 1000) {
+    const val STATUSLINE_SCRIPT = "clauditor-statusline.sh"
+    const val NOTIFY_SCRIPT = "clauditor-notify.sh"
+    private val SHARED_SCRIPTS = setOf(STATUSLINE_SCRIPT, NOTIFY_SCRIPT)
+
+    /**
+     * A hook or status-line script every session's --settings names. The path is fixed and the
+     * file is never deleted while the plugin is installed: a `claude` process keeps running
+     * through a plugin update or IDE restart and calls the path its settings named at launch,
+     * so a per-instance temp name that dispose deleted broke every older session's hooks
+     * (exit 127). Rewritten (atomically) only when the text changes, so a running session picks
+     * up a new build's script; the scripts read everything per-session from the environment.
+     */
+    @Synchronized
+    fun sharedScript(name: String, text: String, dir: Path = Path.of(System.getProperty("java.io.tmpdir"))): Path {
+        val target = dir.resolve(name)
+        val bytes = text.toByteArray()
+        val current = try { Files.readAllBytes(target) } catch (_: Exception) { null }
+        if (current == null || !current.contentEquals(bytes) || !Files.isExecutable(target)) {
+            val tmp = Files.createTempFile(dir, "$name.", ".tmp")
+            Files.write(tmp, bytes)
+            tmp.toFile().setExecutable(true)
+            try {
+                Files.move(tmp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            } catch (e: Exception) {
+                // Windows refuses to replace a file a hook has open; keep the old one this time.
+                Files.deleteIfExists(tmp)
+                if (current == null) throw e
+            }
+        }
+        return target
+    }
+
+    /**
+     * Temp files the status line, notify hooks and launch settings leave if the IDE dies
+     * mid-session. The shared scripts stay unless [includeShared] (uninstall).
+     */
+    fun sweepStaleTempFiles(
+        maxAgeMs: Long = 24L * 3600 * 1000,
+        includeShared: Boolean = false,
+        dir: File = File(System.getProperty("java.io.tmpdir"))
+    ) {
         val now = System.currentTimeMillis()
-        File(System.getProperty("java.io.tmpdir")).listFiles { f -> f.name.startsWith("clauditor-") }
+        dir.listFiles { f -> f.name.startsWith("clauditor-") }
+            ?.filter { includeShared || it.name !in SHARED_SCRIPTS }
             ?.filter { now - it.lastModified() > maxAgeMs }
             ?.forEach { runCatching { it.delete() } }
     }
@@ -78,7 +118,7 @@ object OcPaths {
             if (isUpdate) return
             runCatching { File(PathManager.getSystemPath(), "overclauditor").deleteRecursively() }
             com.clauditor.editor.releaseDoubleClick()
-            sweepStaleTempFiles(maxAgeMs = 0)
+            sweepStaleTempFiles(maxAgeMs = 0, includeShared = true)
         }
     }
 }

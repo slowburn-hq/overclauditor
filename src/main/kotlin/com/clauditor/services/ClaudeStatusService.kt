@@ -28,8 +28,6 @@ class ClaudeStatusService(private val project: Project) : Disposable {
     private val agentCount = ConcurrentHashMap<String, Int>()
     private val currentStatus = ConcurrentHashMap<String, ClaudeStatus>()
     private val listeners = CopyOnWriteArrayList<(String, ClaudeStatus?) -> Unit>()
-    private var wrapperScript: Path? = null
-    private var notifyScript: Path? = null
     private val installedVersion = AtomicReference<String?>(null)
     private val publishedVersion = AtomicReference<String?>(null)
     @Volatile private var lastInstalledCheck = 0L
@@ -69,34 +67,19 @@ class ClaudeStatusService(private val project: Project) : Disposable {
     }
 
     /**
-     * Returns the path to the wrapper script, creating it on first call.
-     * The wrapper reads JSON from stdin, writes it to $CLAUDITOR_STATUS_FILE,
-     * then chains to $CLAUDITOR_ORIGINAL_STATUSLINE (the user's real command).
+     * The status-line wrapper: reads JSON from stdin, writes it to $CLAUDITOR_STATUS_FILE, then
+     * chains to $CLAUDITOR_ORIGINAL_STATUSLINE (the user's real command). One fixed path shared
+     * by every session, see [OcPaths.sharedScript].
      */
-    @Synchronized
-    fun getWrapperScriptPath(): Path {
-        wrapperScript?.let { if (Files.exists(it)) return it }
-        val script = Files.createTempFile("clauditor-statusline-", ".sh")
-        Files.writeString(script, wrapperScriptText())
-        script.toFile().setExecutable(true)
-        wrapperScript = script
-        return script
-    }
+    fun getWrapperScriptPath(): Path =
+        com.clauditor.util.OcPaths.sharedScript(com.clauditor.util.OcPaths.STATUSLINE_SCRIPT, wrapperScriptText())
 
     /**
-     * Returns the path to the notify wrapper script, creating it on first call.
-     * Hook commands call this script, which reads the event JSON from stdin,
-     * extracts the notification_type, and writes it to $CLAUDITOR_NOTIFY_FILE.
+     * The hook script: reads the event JSON from stdin and writes the session's state to
+     * $CLAUDITOR_NOTIFY_FILE. One fixed path shared by every session, see [OcPaths.sharedScript].
      */
-    @Synchronized
-    fun getNotifyScriptPath(): Path {
-        notifyScript?.let { if (Files.exists(it)) return it }
-        val script = Files.createTempFile("clauditor-notify-", ".sh")
-        Files.writeString(script, notifyScriptText())
-        script.toFile().setExecutable(true)
-        notifyScript = script
-        return script
-    }
+    fun getNotifyScriptPath(): Path =
+        com.clauditor.util.OcPaths.sharedScript(com.clauditor.util.OcPaths.NOTIFY_SCRIPT, notifyScriptText())
 
     /**
      * Creates a temporary settings file that overrides statusLine.command
@@ -416,8 +399,7 @@ class ClaudeStatusService(private val project: Project) : Disposable {
     }
 
     override fun dispose() {
-        wrapperScript?.let { try { Files.deleteIfExists(it) } catch (_: Exception) {} }
-        notifyScript?.let { try { Files.deleteIfExists(it) } catch (_: Exception) {} }
+        // The shared scripts stay: Claude processes this IDE launched outlive a plugin update.
         for (sessionId in monitoredSessions.keys) {
             try { Files.deleteIfExists(createStatusFilePath(sessionId)) } catch (_: Exception) {}
             try { Files.deleteIfExists(createNotifyFilePath(sessionId)) } catch (_: Exception) {}
