@@ -7,6 +7,15 @@ object ClaudePathEncoder {
 
     fun encode(absolutePath: String): String = absolutePath.replace('/', '-')
 
+    private val NOT_ALNUM = Regex("[^A-Za-z0-9]")
+
+    /**
+     * Claude Code's own folder name for a path: every character but a letter or digit becomes
+     * `-` (`/Users/x/.claude` → `-Users-x--claude`, `C:\Users\x` → `C--Users-x`). Replacing only
+     * `/` and `.` left a Windows path absolute, and resolve() then returned the path itself.
+     */
+    fun fullEncode(absolutePath: String): String = absolutePath.replace(NOT_ALNUM, "-")
+
     fun projectDir(projectBasePath: String): Path {
         val claudeHome = Path.of(System.getProperty("user.home"), ".claude")
         return claudeHome.resolve("projects").resolve(encode(projectBasePath))
@@ -21,9 +30,9 @@ object ClaudePathEncoder {
      */
     fun projectDirCandidates(projectBasePath: String): List<Path> {
         val primary = projectDir(projectBasePath)
-        if (!projectBasePath.contains('.')) return listOf(primary)
+        if (fullEncode(projectBasePath) == encode(projectBasePath)) return listOf(primary)
         val claudeHome = Path.of(System.getProperty("user.home"), ".claude")
-        val altEncoded = projectBasePath.replace('/', '-').replace('.', '-')
+        val altEncoded = fullEncode(projectBasePath)
         val alt = claudeHome.resolve("projects").resolve(altEncoded)
         return if (alt == primary) listOf(primary) else listOf(primary, alt)
     }
@@ -57,7 +66,7 @@ object ClaudePathEncoder {
      */
     fun scratchpadCandidates(sessionCwd: String, sessionId: String): List<Path> {
         val root = tempRoot()
-        val fullyEncoded = sessionCwd.replace('/', '-').replace('.', '-')
+        val fullyEncoded = fullEncode(sessionCwd)
         return linkedSetOf(fullyEncoded, encode(sessionCwd))
             .map { root.resolve(it).resolve(sessionId).resolve("scratchpad") }
     }
@@ -99,7 +108,6 @@ object ClaudePathEncoder {
     fun worktreeProjectDir(projectBasePath: String, worktreeName: String): Path {
         val claudeHome = Path.of(System.getProperty("user.home"), ".claude")
         val wtPath = worktreeAbsolutePath(projectBasePath, worktreeName)
-        val encoded = wtPath.replace('/', '-').replace('.', '-')
-        return claudeHome.resolve("projects").resolve(encoded)
+        return claudeHome.resolve("projects").resolve(fullEncode(wtPath))
     }
 }

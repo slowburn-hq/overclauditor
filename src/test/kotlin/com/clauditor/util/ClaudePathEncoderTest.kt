@@ -32,4 +32,11 @@ class ClaudePathEncoderTest {
         Files.createDirectories(ClaudePathEncoder.projectDir(repo))  // the main checkout's: not a worktree's
         assertEquals(setOf(gone, here), ClaudePathEncoder.allWorktreeProjectDirs(repo).toSet())
     }
+
+    @Test
+    fun `folder names match Claude Code's on every OS`() {
+        assertEquals("-Users-x-repo--claude-worktrees-ui-test", ClaudePathEncoder.fullEncode("/Users/x/repo/.claude/worktrees/ui-test"))
+        assertEquals("C--Users-x-repo--claude-worktrees-ui-test", ClaudePathEncoder.fullEncode("C:\\Users\\x\\repo\\.claude\\worktrees\\ui-test"))
+        assertEquals("-Users-x-props3d-r1", ClaudePathEncoder.fullEncode("/Users/x/props3d_r1"))
+    }
 }
