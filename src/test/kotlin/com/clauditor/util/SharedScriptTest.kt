@@ -44,4 +44,14 @@ class SharedScriptTest {
         assertFalse(notify.exists())
         assertFalse(status.exists())
     }
+
+    @Test
+    fun `by default the scripts live outside the OS temp folder, which macOS purges`() {
+        val p = OcPaths.sharedScript("clauditor-test-default.sh", "#!/bin/bash\nexit 0\n")
+        try {
+            assertTrue(Files.isExecutable(p))
+            assertFalse(p.startsWith(java.nio.file.Path.of(System.getProperty("java.io.tmpdir")).toRealPath()))
+            assertFalse(p.startsWith(java.nio.file.Path.of(System.getProperty("java.io.tmpdir"))))
+        } finally { Files.deleteIfExists(p) }
+    }
 }
