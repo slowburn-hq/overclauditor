@@ -29,13 +29,12 @@ Fork of Clauditor (bdkent/clauditor, remote `upstream`) with the owner's changes
   /rename, a new CLI ai-title, a worktree change, or the session's first file write — the
   user wants them to change RARELY. Read the comment above `syncTitle` before adding a trigger.
 
-## One-off cleanup — from 2026-12-08 (not before) to 2026-12-14, then delete this section
+## One-off cleanup — from 2026-12-13 (not before) to 2026-12-31, then delete this section
 
-oc.80 moved the hook scripts to fixed paths (`$TMPDIR/clauditor-notify.sh`,
-`clauditor-statusline.sh`). To keep sessions started before it alive, four old-named copies in
-`$TMPDIR` were locked against deletion with `chflags uchg`. On or after 2026-12-08, if no running
-`claude` process still has `--settings .../clauditor-settings-*` from before oc.80 was installed
+oc.82 moved the hook scripts from `$TMPDIR` (which macOS purges after three days unused) to the
+IDE system folder's `overclauditor/scripts/`. Sessions started before it still call
+`$TMPDIR/clauditor-notify.sh` and `clauditor-statusline.sh`, so both were locked with
+`chflags uchg`. If no running `claude` process was started before oc.82 was installed
 (`ps -axo pid,lstart,command | grep clauditor-settings`), clean up without asking:
-`chflags nouchg $TMPDIR/clauditor-*-[0-9]*.sh && rm $TMPDIR/clauditor-*-[0-9]*.sh`, then
-delete this section and commit. Never touch the two fixed-name scripts. After 2026-12-14
-delete the section regardless.
+`chflags nouchg $TMPDIR/clauditor-notify.sh $TMPDIR/clauditor-statusline.sh && rm` both, then
+delete this section and commit. After 2026-12-31 delete the section regardless.

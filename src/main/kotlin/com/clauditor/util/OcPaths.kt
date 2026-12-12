@@ -72,9 +72,12 @@ object OcPaths {
      * so a per-instance temp name that dispose deleted broke every older session's hooks
      * (exit 127). Rewritten (atomically) only when the text changes, so a running session picks
      * up a new build's script; the scripts read everything per-session from the environment.
+     * They live in [dataDir], not $TMPDIR: macOS deletes temp files unused for three days, and
+     * every session's hooks then failed (exit 127) until the next launch rewrote them.
      */
     @Synchronized
-    fun sharedScript(name: String, text: String, dir: Path = Path.of(System.getProperty("java.io.tmpdir"))): Path {
+    fun sharedScript(name: String, text: String, dir: Path = dataDir.resolve("scripts")): Path {
+        Files.createDirectories(dir)
         val target = dir.resolve(name)
         val bytes = text.toByteArray()
         val current = try { Files.readAllBytes(target) } catch (_: Exception) { null }
